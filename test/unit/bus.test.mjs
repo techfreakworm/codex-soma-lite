@@ -18,8 +18,8 @@ import { LEAD_TOOLS, ORCH_TOOLS, callerId, createBus, createControls, serve } fr
 
 const T = 1_800_000_000_000;
 const iso = (ms) => new Date(ms).toISOString();
-const THREAD_A = '019a0000-000a-7000-8000-00000000000a';
-const THREAD_B = '019a0001-000d-7000-8000-00000000000b';
+const THREAD_A = '019a0000-0000-7000-8000-00000000000a';
+const THREAD_B = '019a0000-0000-7000-8000-00000000000b';
 
 /** A home with one repo and the tasks given as {id: status}. */
 function newHome(tasks = {}, config = {}) {

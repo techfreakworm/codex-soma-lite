@@ -6,8 +6,8 @@ import { world } from '../helpers.mjs';
 import { SomaError } from '../../lib/paths.mjs';
 import { budgetVerdict, createTail, createWatch, currentLimits, estTokens, findRollout, parseRolloutLine, pressure } from '../../lib/usage.mjs';
 
-const THREAD = '019a0000-000a-7000-8000-00000000000a';
-const OTHER = '019a0001-000d-7000-8000-00000000000b';
+const THREAD = '019a0000-0000-7000-8000-00000000000a';
+const OTHER = '019a0000-0000-7000-8000-00000000000b';
 const AT = '2026-12-22T09:40:29.123Z';
 const NOW = Date.parse(AT);
 
@@ -176,7 +176,7 @@ test('findRollout finds a thread\'s file by its id, on whatever day the thread b
   writeFileSync(join(home, 'sessions', 'notes.txt'), '');
   writeFileSync(join(home, 'sessions', '2026', '12', '22', `rollout-x-${THREAD}.jsonl.bak`), '');
   assert.equal(findRollout(home, THREAD), old);
-  assert.equal(findRollout(home, '019a0000-000c-7000-8000-00000000000a'), null);
+  assert.equal(findRollout(home, '019a0000-0001-7000-8000-00000000000a'), null);
   for (const bad of ['', '*', '../x', '00000000000a', null, undefined]) assert.equal(findRollout(home, bad), null, String(bad));
 });
 

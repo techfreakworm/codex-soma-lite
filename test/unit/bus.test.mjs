@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream';
 import { BUS, waitFor, world } from '../helpers.mjs';
 import { SomaError, ensureTree, paths } from '../../lib/paths.mjs';
 import { readJson, realDeps, writeJsonAtomic } from '../../lib/fsutil.mjs';
-import { appendEvent, readStream, unread } from '../../lib/events.mjs';
+import { EVENT_TYPES, appendEvent, readStream, unread } from '../../lib/events.mjs';
 import { enqueue, getRow, readFleet, transition, updateFleet } from '../../lib/fleet.mjs';
 import { loadConfig } from '../../lib/config.mjs';
 import { confirm, pending, post } from '../../lib/mailbox.mjs';
@@ -122,6 +122,15 @@ test('each role is offered its own tools, and every tool says what it takes', as
     for (const [field, spec] of Object.entries(tool.inputSchema.properties)) assert.ok(spec.description, `${tool.name}.${field} has no description`);
   }
   assert.match(ORCH_TOOLS.find((t) => t.name === 'soma_budget').description, /new cap, not/i);
+});
+
+test('soma_report says for each kind of report which fields must be there', () => {
+  const { description } = LEAD_TOOLS.find((t) => t.name === 'soma_report').inputSchema.properties.payload;
+  for (const [type, { by, required }] of Object.entries(EVENT_TYPES)) {
+    if (!by.includes('lead') || type === 'NEEDS_INPUT') continue; // soma_ask is the way to ask
+    const fields = description.match(new RegExp(`\\b${type}: ([^.]+)\\.`))[1].split(', ');
+    assert.deepEqual(fields.filter((field) => field.endsWith('*')).map((field) => field.slice(0, -1)), required, type);
+  }
 });
 
 test('wrong arguments are refused by name before anything happens', async () => {

@@ -11,8 +11,6 @@
     "docs": {
       "path": "/Users/me/docs",
       "base_branch": "main",
-      "internet": true,
-      "hosts": ["registry.npmjs.org"],
       "effort": "medium"
     }
   }

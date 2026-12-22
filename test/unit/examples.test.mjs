@@ -21,8 +21,8 @@ test('the example settings are valid, and every key in them does something', () 
   const { config, warnings } = settings();
   assert.deepEqual(warnings, []);
   assert.deepEqual(Object.keys(config.repos), ['app', 'docs']);
-  assert.equal(config.repos.app.internet, false, 'the first one shows the default');
-  assert.ok(config.repos.docs.internet && config.repos.docs.hosts.length > 0, 'the second one shows internet, for named hosts only');
+  assert.equal(config.repos.app.setup, 'npm ci');
+  assert.notEqual(config.repos.docs.effort, config.lead.effort, 'the second one shows a setting of its own');
 });
 
 test('the example backlog and the example tasks can be queued as they are', () => {

@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { world } from '../helpers.mjs';
 import { SomaError, paths } from '../../lib/paths.mjs';
-import { DEFAULTS, describeNetwork, loadConfig } from '../../lib/config.mjs';
+import { DEFAULTS, INTERNET_BLOCKED, describeNetwork, loadConfig } from '../../lib/config.mjs';
 
 const homeWith = (content) => {
   const home = mkdtempSync(join(world.tmp, 'config-'));
@@ -12,6 +12,8 @@ const homeWith = (content) => {
   return home;
 };
 const load = (content) => loadConfig(homeWith(content)).config;
+/** As it will be once internet for leads is available. */
+const later = (content) => loadConfig(homeWith(content), { internetBlocked: null });
 const refuses = (content, key) => assert.throws(
   () => loadConfig(homeWith(content)),
   (e) => e instanceof SomaError && e.code === 'E_CONFIG_INVALID' && e.message.includes(key),
@@ -45,7 +47,7 @@ test('the file overrides single keys, nested ones included', () => {
 test('a repo needs an absolute path; base branch and setup have defaults', () => {
   assert.deepEqual(load({ repos: { app: { path: '/abs/app' } } }).repos.app, { path: '/abs/app', base_branch: 'main', setup: '', internet: false, hosts: [], web_search: false });
   const full = { path: '/abs/app', base_branch: 'develop', setup: 'npm ci', internet: true, hosts: ['registry.npmjs.org'], web_search: true, model: 'gpt-6-luna', effort: 'low' };
-  assert.deepEqual(load({ repos: { app: full } }).repos.app, full);
+  assert.deepEqual(later({ repos: { app: full } }).config.repos.app, full);
   refuses({ repos: { app: { path: '/a', model: '' } } }, 'repos.app.model');
   refuses({ repos: { app: {} } }, 'repos.app.path');
   refuses({ repos: { app: { path: 'rel/app' } } }, 'repos.app.path');
@@ -58,20 +60,42 @@ test('a repo needs an absolute path; base branch and setup have defaults', () =>
 
 const app = (more) => ({ repos: { app: { path: '/abs/app', ...more } } });
 
-test('internet is a switch per repository, and the hosts are names', () => {
-  const config = load({ repos: { app: { path: '/a', internet: true, hosts: ['registry.npmjs.org', '*.python.org'] }, other: { path: '/b' }, third: { path: '/c' } } });
-  assert.deepEqual(config.repos.app.hosts, ['registry.npmjs.org', '*.python.org']);
+test('internet cannot be switched on yet, and the settings say why', () => {
+  refuses(app({ internet: true, hosts: ['example.com'] }), `repos.app.internet can't be on. ${INTERNET_BLOCKED}`);
+  refuses({ repos: { a: { path: '/a', internet: true, hosts: ['example.com'] }, b: { path: '/b', internet: true, hosts: ['example.com'] } } }, `repos.a.internet and repos.b.internet can't be on. ${INTERNET_BLOCKED}`);
+  assert.match(INTERNET_BLOCKED, /isn't proven that a lead with internet can't read Keychain passwords\. See RUNBOOK\.$/);
+  assert.equal(load(app({ internet: false })).repos.app.internet, false);
+  assert.equal(load(app({ web_search: true })).repos.app.web_search, true);
+});
+
+test('internet needs hosts, and hosts are names', () => {
+  const { config } = later({ repos: { app: { path: '/a', internet: true, hosts: ['docs.python.org', '*.nodejs.org'] }, other: { path: '/b' }, third: { path: '/c' } } });
+  assert.deepEqual(config.repos.app.hosts, ['docs.python.org', '*.nodejs.org']);
   assert.deepEqual([config.repos.other.internet, config.repos.other.hosts], [false, []]);
   config.repos.other.hosts.push('example.com');
   assert.deepEqual(config.repos.third.hosts, [], 'every repository has a list of its own');
   assert.deepEqual(load(app()).repos.app.hosts, [], 'also in the next config that is loaded');
+  for (const none of [{}, { hosts: [] }]) {
+    assert.throws(() => later(app({ internet: true, ...none })), (e) => e.code === 'E_CONFIG_INVALID' && /repos\.app\.hosts must name at least one host/.test(e.message), 'an empty list does not mean everything');
+  }
 
   for (const bad of ['yes', 1, null, ['registry.npmjs.org']]) refuses(app({ internet: bad }), 'repos.app.internet');
   for (const bad of ['on', 0]) refuses(app({ web_search: bad }), 'repos.app.web_search');
   for (const bad of ['https://registry.npmjs.org', 'registry.npmjs.org/left-pad', 'registry.npmjs.org:443', 'Registry.npmjs.org', '*.com', '*', 'a..b', '-a.com', '', ' ', 7, null]) {
-    refuses(app({ internet: true, hosts: ['example.com', bad] }), 'repos.app.hosts');
+    refuses(app({ hosts: ['example.com', bad] }), 'repos.app.hosts');
   }
-  refuses(app({ internet: true, hosts: 'registry.npmjs.org' }), 'repos.app.hosts');
+  refuses(app({ hosts: 'registry.npmjs.org' }), 'repos.app.hosts');
+});
+
+test('a host where anybody can publish is a way out, and that is said', () => {
+  const warned = (host) => later(app({ internet: true, hosts: ['docs.python.org', host] })).warnings;
+  for (const host of ['github.com', 'gist.github.com', '*.github.com', 'raw.githubusercontent.com', '*.githubusercontent.com', 'gitlab.com', 'registry.npmjs.org', '*.npmjs.org', 'bucket.s3.amazonaws.com', '*.s3.amazonaws.com', '*.amazonaws.com', '*.pypi.org']) {
+    const [warning, ...more] = warned(host);
+    assert.deepEqual(more, [], host);
+    assert.ok(warning?.includes(`"repos.app.hosts" in codex-soma.json names ${host}, where anybody can publish`), `${host}: ${warning}`);
+  }
+  for (const host of ['nodejs.org', 'docs.github.com', 'docs.npmjs.com', 'static.crates.io', 'pypi.org', 'files.pythonhosted.org', 'notgithub.com', 'github.com.example.org', '*.python.org']) assert.deepEqual(warned(host), [], host);
+  assert.match(later(app({ internet: true, hosts: ['github.com', 'gitlab.com'] })).warnings[0], /names github\.com and gitlab\.com, /);
 });
 
 test('hosts without internet do nothing, and that is said', () => {
@@ -83,7 +107,7 @@ test('hosts without internet do nothing, and that is said', () => {
 
 test('deny_read adds to what no lead may read', () => {
   const always = load().deny_read;
-  for (const path of ['~/.ssh', '~/.aws', '~/.config', '~/.codex', '~/.netrc', '~/.npmrc', '~/.gnupg', '~/Library/Keychains']) assert.ok(always.includes(path), path);
+  for (const path of ['~/.ssh', '~/.aws', '~/.config', '~/.codex', '~/.netrc', '~/.npmrc', '~/.gnupg', '~/Library/Keychains', '~/.zsh_history', '~/.local/share/fish']) assert.ok(always.includes(path), path);
   assert.deepEqual(load({ deny_read: ['~/work/secrets', '/srv/keys', '~/**/*.pem', '~/.ssh'] }).deny_read, [...always, '~/work/secrets', '/srv/keys', '~/**/*.pem']);
   assert.deepEqual(load({ deny_read: [] }).deny_read, always, 'an empty list adds nothing, and takes nothing away');
   for (const bad of ['.ssh', 'secrets', '', ' ', '~', '~/', '/', '/**', '~/**', '~/a/../..', '~someone/x', 7, null]) refuses({ deny_read: ['~/fine', bad] }, 'deny_read');
@@ -119,7 +143,7 @@ test('a folder that leads have to read cannot be denied', () => {
 
 test('the network is described for the prompt of a lead', () => {
   assert.equal(describeNetwork({ internet: false, hosts: ['example.com'] }), 'off');
-  assert.equal(describeNetwork({ internet: true, hosts: [] }), 'on');
+  assert.equal(describeNetwork({ internet: true, hosts: ['nodejs.org'] }), 'on, but only for nodejs.org');
   assert.equal(describeNetwork({ internet: true, hosts: ['registry.npmjs.org', '*.python.org'] }), 'on, but only for registry.npmjs.org and *.python.org');
   assert.equal(describeNetwork({ internet: true, hosts: ['a.org', 'b.org', 'c.org'] }), 'on, but only for a.org, b.org and c.org');
 });

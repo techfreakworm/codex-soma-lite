@@ -61,6 +61,13 @@ test('the guard reads an environment the way the product does, defaults included
   assert.throws(() => assertSafeEnv({ ...world.env, HOME: REAL_HOME }), /real home/);
 });
 
+test('no test can put a notification on the operator\'s screen', () => {
+  for (const program of ['osascript', 'notify-send']) {
+    assert.equal(spawnSync(program, ['-e', 'display notification (item 2 of argv)', `a title from ${program}`, 'a body'], { env: world.env }).status, 0);
+  }
+  assert.deepEqual(world.toasts(), [['a title from osascript', 'a body'], ['a title from notify-send', 'a body']]);
+});
+
 test('a world\'s cleanup ends its processes and tmux server, and leaves other worlds alone', async () => {
   const [mine, other] = [createWorld({ label: 'mine' }), createWorld({ label: 'other' })];
   const start = (w) => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { env: w.env, stdio: 'ignore', detached: true });

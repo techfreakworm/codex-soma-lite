@@ -159,6 +159,7 @@ const worlds = new Set();
  *   home       CODEX_SOMA_HOME      codexHome  CODEX_HOME        userHome  HOME, with its own .gitconfig
  *   tmp        TMPDIR               bin        first on PATH     socket    CODEX_SOMA_TMUX_SOCKET
  *   env        the complete environment for a child process: nothing of the caller's leaks in
+ *   toasts()   the desktop notifications somebody tried to show, as [title, body]: none ever reaches the screen
  *   cleanup()  kills this world's tmux server and leftover processes, then deletes `dir`
  * With `t`, the world is cleaned up when that test ends; otherwise when the process does.
  */
@@ -178,6 +179,14 @@ export function createWorld({ t, label = 'world' } = {}) {
     '[user]', '\tname = Test Operator', '\temail = operator@example.invalid', '[commit]', '\tgpgsign = false',
     '[init]', '\tdefaultBranch = main', '[gc]', '\tauto = 0', '[maintenance]', '\tauto = false', '',
   ].join('\n'));
+  const toastLog = path.join(dir, 'toasts.ndjson');
+  for (const program of ['osascript', 'notify-send']) {
+    fs.writeFileSync(path.join(world.bin, program), [
+      '#!/usr/bin/env node',
+      `import('node:fs').then((fs) => fs.appendFileSync(${JSON.stringify(toastLog)}, JSON.stringify(process.argv.slice(-2)) + '\\n'));`, '',
+    ].join('\n'), { mode: 0o755 });
+  }
+  world.toasts = () => (fs.existsSync(toastLog) ? fs.readFileSync(toastLog, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
   const user = os.userInfo().username;
   world.env = assertSafeEnv({
     HOME: world.userHome,

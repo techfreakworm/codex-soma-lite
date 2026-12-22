@@ -360,8 +360,15 @@ const ago = (ms) => {
 };
 const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
 
+const PARKED = {
+  budget: (id) => `out of budget: codex-soma budget ${id} --tokens N`,
+  stalled: (id) => `says nothing: codex-soma peek ${id}, then codex-soma send ${id} "<what to do>"`,
+  'usage-limit': () => 'goes on by itself when the usage limit resets',
+};
+
 function whatAbout(lead, record) {
-  const { status, question, gate, reason, branch } = lead;
+  const { id, status, question, gate, reason, branch } = lead;
+  if (status === 'parked' && Object.hasOwn(PARKED, reason)) return PARKED[reason](id);
   if (question) return `asks: ${oneLine(question.text)}`;
   if (status === 'done') return `${branch}, ${gate?.verify?.status === 'none' ? 'not verified' : `checks ${gate?.verify?.status ?? 'unknown'}${gate?.verify?.source === 'lead' ? ' (lead-proposed)' : ''}`}`;
   if (status === 'completing') return 'being checked';
@@ -403,9 +410,13 @@ function status(args) {
 
 const gist = ({ payload }) => {
   const known = ['text', 'question', 'note', 'summary', 'message', 'plan_summary', 'error', 'reasons', 'reason'].find((key) => payload[key]);
-  return clip(oneLine(known ? [].concat(payload[known]).join(' · ') : JSON.stringify(payload)), 200);
+  const pairs = Object.entries(payload).filter(([, value]) => value !== null && value !== undefined);
+  const all = pairs.map(([key, value]) => `${key}=${typeof value === 'object' ? JSON.stringify(value) : value}`).join(' ');
+  return clip(oneLine(known ? [].concat(payload[known]).join(' · ') : all), 200);
 };
-const showEvent = (event) => say(`${new Date(event.ts).toISOString().slice(0, 19)}Z  ${event.type.padEnd(14)} ${(event.lead ?? 'fleet').padEnd(12)} ${gist(event)}`);
+/** Local time, as in the logs: "2026-12-22 17:10:11". */
+const stamp = (ms) => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+const showEvent = (event) => say(`${stamp(event.ts)}  ${event.type.padEnd(14)} ${(event.lead ?? 'fleet').padEnd(12)} ${gist(event)}`);
 
 async function events(args) {
   const { lines, follow } = read(args, [], { lines: TEXT, follow: FLAG });
@@ -566,7 +577,7 @@ async function main([name = 'help', ...args]) {
       warn(e.stack ?? String(e));
       return 1;
     }
-    warn(e.message);
+    warn(e.message.replace(/\bsoma_(status|enqueue|answer|send|kill|resume|budget|queue|digest)\b/g, 'codex-soma $1')); // written for models
     return Number(Object.keys(EXIT).find((code) => EXIT[code].includes(e.code)) ?? 3);
   }
 }

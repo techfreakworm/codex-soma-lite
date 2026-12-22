@@ -93,6 +93,8 @@ test('status shows the fleet at a glance, and all of it as JSON', async (t) => {
   assert.match(out, /watchdog +not running/);
   assert.match(out, /orchestrator +none/);
   assert.match(out, /\na +waiting +H2 +0 % +asks: Which\[31m colour\?/);
+  s.set('a', { status: 'parked', reason: 'budget' });
+  assert.match(await s.ok('status'), /\na +parked .*out of budget: codex-soma budget a --tokens N/);
   assert.equal(JSON.parse(await s.ok('status', '--json')).leads[0].id, 'a');
 });
 
@@ -103,7 +105,8 @@ test('the operator can answer, send, stop, resume, raise and pause', async (t) =
   await s.ok('answer', 'a', 'Blue.');
   await s.ok('send', 'a', '--', '-x is a flag');
   assert.deepEqual(pending(s.w.home, 'a').map((m) => [m.kind, m.text, m.from]), [['answer', 'Blue.', 'operator'], ['message', '-x is a flag', 'operator']]);
-  assert.equal((await s.cli('answer', 'a', 'Red.')).code, 3, 'already answered');
+  const late = await s.cli('answer', 'a', 'Red.');
+  assert.deepEqual([late.code, /already answered.*codex-soma send/.test(late.err)], [3, true], late.err);
   await s.ok('kill', 'a', 'wrong task');
   assert.deepEqual([s.row('a').status, s.row('a').reason], ['killed', 'wrong task']);
   await s.ok('resume', 'a', 'try again');
@@ -136,8 +139,9 @@ test('events and digest read without marking anything as read', async (t) => {
   await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
   await s.ok('tell', 'Mind the gap');
   appendEvent(s.w.home, 'a', { type: 'MILESTONE', payload: { note: 'half way' } });
+  appendEvent(s.w.home, 'fleet', { type: 'SPAWNED', lead: 'a', payload: { attempt: 0, resume: false } });
   const out = await s.ok('events');
-  assert.match(out, /TELL +fleet +Mind the gap\n.*MILESTONE +a +half way/);
+  assert.match(out, /TELL +fleet +Mind the gap\n.*MILESTONE +a +half way\n.*SPAWNED +a +attempt=0 resume=false\n/);
   assert.equal((await s.ok('events', '--lines', '1')).trim().split('\n').length, 1);
   assert.match(await s.ok('digest'), /^# Fleet digest/);
   assert.match(await s.ok('digest', '--write'), /digests\/\d{4}-\d\d-\d\d\.md/);

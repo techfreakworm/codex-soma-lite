@@ -57,6 +57,26 @@ test('prepare refuses instead of reusing what another fleet or an earlier task l
   await assert.rejects(prepare({ ...where, id: 'taken' }), { code: 'E_DIR_EXISTS' });
 });
 
+test('prepare clears what it had begun before a crash, and nothing else', async () => {
+  const { repo, id, where } = await setup();
+  const begun = [];
+  const again = { ...where, onBegin: (made) => begun.push(made) };
+  // A crash can leave the branch alone, both, or, when it came during the clearing, only the folder.
+  repo.git('branch', `soma/${id}`);
+  await prepare({ ...again, begun: repo.head });
+  await prepare({ ...again, begun: repo.head });
+  repo.git('update-ref', '-d', `refs/heads/soma/${id}`);
+  const tree = await prepare({ ...again, begun: repo.head });
+  assert.ok(fs.existsSync(path.join(tree.dir, 'README.md')));
+  assert.equal((await inTree(tree.dir, 'branch', '--show-current')).stdout.trim(), `soma/${id}`);
+  assert.deepEqual(begun, Array(3).fill({ branch: `soma/${id}`, base_sha: repo.head }));
+
+  await commit(tree.dir, 'work');
+  await assert.rejects(prepare({ ...again, begun: repo.head }), { code: 'E_BRANCH_EXISTS' }, 'a branch with commits is never deleted');
+  assert.equal(repo.git('log', '-1', '--format=%s', `soma/${id}`), 'work');
+  assert.equal(begun.length, 3, 'what is refused was not begun');
+});
+
 test('a repository that keeps refs in a table is refused: the writable roots name ref files', async () => {
   const dir = path.join(world.dir, 'reftable');
   const made = await run('git', ['init', '--quiet', '--ref-format=reftable', '-b', 'main', dir], { env: world.env });

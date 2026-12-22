@@ -332,6 +332,15 @@ test('setup runs once, before the lead, and its failure is final', async () => {
   taken.repo.git('branch', `soma/${taken.id}`);
   assert.equal(await taken.start(), 'failed');
   assert.equal(taken.fleetEvents()[0][1].reason, 'branch-exists');
+  assert.equal(taken.row().branch, null, 'that branch is not ours');
+});
+
+test('a runner that died while it made the worktree does not block the next one', async () => {
+  const lead = play([[DONE]]);
+  lead.repo.git('branch', `soma/${lead.id}`);
+  updateFleet(world.home, (fleet) => { Object.assign(getRow(fleet, lead.id), { branch: `soma/${lead.id}`, base_sha: lead.repo.head }); });
+  assert.equal(await lead.start(), 'completing');
+  assert.equal(lead.row().worktree, paths(world.home).worktree('app', lead.id));
 });
 
 /** What the operator does after a failure: change the settings and resume. */

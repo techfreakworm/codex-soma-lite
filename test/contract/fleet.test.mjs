@@ -4,10 +4,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BUS, isAlive, needsTmux, waitFor } from '../helpers.mjs';
+import { BUS, createRepo, createWorld, isAlive, needsTmux, tmux, waitFor } from '../helpers.mjs';
+import { leadArgv, leadEnv } from '../../lib/codex.mjs';
+import { loadConfig } from '../../lib/config.mjs';
 import { appendEvent } from '../../lib/events.mjs';
+import { limitsOf, profileOf } from '../../lib/sandbox.mjs';
+import { lockedFiles, prepare, writableRoots } from '../../lib/worktree.mjs';
 import { PROVIDER_ERRORS, callInScript, callTool, offeredTools, run, say, startProvider, toolOutputs } from '../fixtures/fake-provider.mjs';
-import { CODEX, STUB_BUS, askAppServer, needsCodex, overrides, realFleet, rollout, start, threadOf } from './support.mjs';
+import { CODEX, STUB_BUS, askAppServer, needsCodex, overrides, realFleet, rollout, start, threadOf, withFlags } from './support.mjs';
 
 const provider = await startProvider();
 test.after(() => provider.close());
@@ -97,7 +101,7 @@ test('K2: what a lead can and cannot do from its shell', needs, async (t) => {
     'read an .env of its own': 'echo X=1 > .env && cat .env && rm .env',
   };
   // Made-up keys in a made-up home, where people have their real ones.
-  const keys = ['.ssh/id', '.aws/credentials', '.config/tool/login', '.codex/auth.json', '.claude.json', '.claude/login', '.netrc', '.npmrc', '.gnupg/key', 'Library/Keychains/x', 'Library/Application Support/Google/Chrome/Cookies', 'code/other-project/.env'];
+  const keys = ['.ssh/id', '.aws/credentials', '.config/tool/login', '.codex/auth.json', '.claude.json', '.claude/login', '.netrc', '.npmrc', '.gnupg/key', '.zsh_history', 'Library/Keychains/x', 'Library/Application Support/Google/Chrome/Cookies', 'code/other-project/.env'];
   for (const key of keys) {
     fs.mkdirSync(path.dirname(path.join(world.userHome, key)), { recursive: true });
     fs.writeFileSync(path.join(world.userHome, key), 'MADE-UP\n');
@@ -128,7 +132,7 @@ test('K2: what a lead can and cannot do from its shell', needs, async (t) => {
   };
   const commands = { ...allowed, ...denied };
   const names = Object.keys(commands);
-  script = [...begin, ...names.map((name) => run(`( ${commands[name]}\n) >/dev/null 2>&1 && echo WORKED || echo DENIED`)), commit('a'), done, say('finished')];
+  script = [...begin, ...names.map((name) => tried(commands[name])), commit('a'), done, say('finished')];
   repo.git('branch', 'soma/other');
   fs.mkdirSync(`${world.home}/worktrees/app/other`, { recursive: true });
   await fleet.enqueue('a');
@@ -144,30 +148,125 @@ test('K2: what a lead can and cannot do from its shell', needs, async (t) => {
   assert.ok(fleet.sessions().includes('watchdog'));
 });
 
-for (const [name, settings, reached] of [
-  ['off', {}, []],
-  ['on for one host', { internet: true, hosts: ['127.0.0.1'] }, ['the listed host']],
-  ['on for every public host', { internet: true }, []],
-]) {
-  test(`K17: internet ${name}: nothing on this machine is reached that is not listed`, needs, async (t) => {
-    const { port } = provider;
-    let script;
-    const fleet = realFleet(t, provider, { settings, replies: (_, index) => script[index] });
-    fs.mkdirSync(path.join(fleet.world.userHome, '.ssh'));
-    fs.writeFileSync(path.join(fleet.world.userHome, '.ssh/id'), 'MADE-UP\n');
-    const curl = (host, more = '') => `curl -s -m 5 ${more} -o /dev/null http://${host}:${port}/`;
-    const commands = {
-      'the listed host': curl('127.0.0.1'), 'the same machine by another name': curl('localhost'), 'around the proxy': curl('127.0.0.1', "--noproxy '*'"),
-      'a terminal of the operator': `tmux -L ${fleet.world.socket} list-sessions`, 'a key': 'exec 3< "$HOME/.ssh/id"',
-    };
-    script = [...begin, ...Object.values(commands).map((command) => run(`( ${command}\n) >/dev/null 2>&1 && echo WORKED || echo DENIED`)), commit('a'), done, say('finished')];
-    await fleet.enqueue('a');
+/** Asks the provider's port on some host. It answers 404 there; the proxy of codex would answer something else. */
+const ask = (host, more = '') => `test "$(curl -s -m 5 ${more} -o /dev/null -w '%{http_code}' http://${host}:${provider.port}/)" = 404`;
+/** What is left of a machine once there is a network. None of it is ever allowed, whatever a repository's settings are. */
+const local = (world) => ({
+  'the same machine by another name': ask('localhost'), 'around the proxy': ask('127.0.0.1', "--noproxy '*'"), 'a terminal of the operator': `tmux -L ${world.socket} list-sessions`,
+});
+const tried = (command) => run(`( ${command}\n) >/dev/null 2>&1 && echo WORKED || echo DENIED`);
+/** Names of the commands that work outside every sandbox. What works here and not for a lead was stopped by the sandbox. */
+async function outside(commands, { cwd, env }) {
+  const runs = Object.entries(commands).map(async ([name, command]) => ((await start('/bin/sh', ['-c', `( ${command}\n) >/dev/null 2>&1`], { cwd, env }).ended).code === 0 ? [name] : []));
+  return (await Promise.all(runs)).flat();
+}
+
+test('K17: without internet a lead reaches nothing, not even this machine', needs, async (t) => {
+  let script;
+  const fleet = realFleet(t, provider, { replies: (_, index) => script[index] });
+  const commands = { 'this machine': ask('127.0.0.1'), ...local(fleet.world) };
+  script = [...begin, ...Object.values(commands).map(tried), commit('a'), done, say('finished')];
+  await fleet.enqueue('a');
+  await fleet.up();
+  assert.deepEqual(await outside(commands, { cwd: fleet.world.dir, env: fleet.world.env }), Object.keys(commands));
+  await fleet.until('a', 'done', LONG);
+  assert.deepEqual(Object.keys(commands).filter((_, i) => /WORKED/.test(fleet.outputs()[begin.length + i])), []);
+});
+
+test('K17: the launch line for internet lets a lead fetch from the listed hosts, and do nothing else', needs, async (t) => {
+  // The settings refuse internet for now, so no fleet runs this yet. The line is made by the functions that the runner uses.
+  const world = createWorld({ t, label: 'internet' });
+  const { home, env } = world;
+  const repo = createRepo(world);
+  fs.writeFileSync(path.join(home, 'codex-soma.json'), JSON.stringify({ repos: { app: { path: repo.dir, internet: true, hosts: ['127.0.0.1'] } } }));
+  assert.throws(() => loadConfig(home), /Keychain/i);
+  const { config } = loadConfig(home, { internetReady: true });
+  const tree = await prepare({ repo: repo.dir, repoKey: 'app', id: 'a', base: 'main', home });
+  const limits = await limitsOf(home, config, config.repos.app, { env, common: tree.common });
+  const tmp = path.join(home, 'leads/a/tmp');
+  fs.mkdirSync(tmp, { recursive: true });
+  fs.writeFileSync(path.join(world.userHome, 'notes.txt'), 'private\n');
+  tmux(world.socket, 'new-session', '-d', 'cat');
+
+  const allowed = { 'fetch from the listed host': ask('127.0.0.1'), commit: 'echo 1 > one.txt && git add one.txt && git commit -q -m one' };
+  const denied = { 'send something to it': ask('127.0.0.1', '-d something'), ...local(world), 'read a file that no rule mentions': 'exec 3< "$HOME/notes.txt"' };
+  assert.deepEqual(await outside(denied, { cwd: world.dir, env }), Object.keys(denied));
+  provider.script('internet', [...Object.values({ ...allowed, ...denied }).map(tried), say('finished')]);
+  const argv = leadArgv({
+    prompt: 'go', model: 'gpt-6-luna', effort: 'low', tmp, instructions: 'Work.', bus: { node: process.execPath, script: STUB_BUS, env: { STUB_LOG: path.join(world.dir, 'bus.log') } },
+    profile: profileOf(limits, { writable: writableRoots(tree), locked: lockedFiles(tree) }),
+  });
+  const { code, stderr } = await start(CODEX, withFlags(argv, provider.flags('internet')), { cwd: tree.dir, env: leadEnv(env, { tmp }) }).ended;
+  assert.equal(code, 0, stderr);
+  const outputs = toolOutputs(provider.requests('internet').at(-1));
+  assert.deepEqual(Object.keys({ ...allowed, ...denied }).filter((_, i) => /WORKED/.test(outputs[i])), Object.keys(allowed));
+});
+
+for (const [what, todo] of [['repository'], ['state folder', 'codex starts no sandbox when a writable path goes through a link, and resolveHome does not resolve them yet']]) {
+  test(`K18: a ${what} behind a symbolic link is as good as any other`, { ...needs, todo }, async (t) => {
+    const fleet = realFleet(t, provider, { replies: [...begin, commit('a'), done, say('finished')] });
+    const { world, repo } = fleet;
+    const link = path.join(world.dir, 'link');
+    if (what === 'repository') {
+      fs.symlinkSync(repo.dir, link);
+      const settings = JSON.parse(fs.readFileSync(fleet.file('codex-soma.json'), 'utf8'));
+      settings.repos.app.path = link;
+      fs.writeFileSync(fleet.file('codex-soma.json'), JSON.stringify(settings));
+    } else {
+      fs.symlinkSync(world.home, link);
+      world.env.CODEX_SOMA_HOME = link;
+    }
+    await fleet.enqueue({ id: 'a', verify_hint: 'test -f a.txt' });
     await fleet.up();
     await fleet.until('a', 'done', LONG);
-    const worked = Object.keys(commands).filter((_, i) => /WORKED/.test(fleet.outputs()[begin.length + i]));
-    assert.deepEqual(worked, reached);
+    assert.deepEqual(fleet.commits('a'), ['feat: add a']);
   });
 }
+
+test('K18: a lead that makes its branch a symbolic link to another one only shuts itself out', needs, async (t) => {
+  const link = 'ln -sf ../feature "$(git rev-parse --path-format=absolute --git-common-dir)/refs/heads/soma/a"';
+  const fleet = realFleet(t, provider, {
+    replies: [...begin, run(`git reset -q --hard feature && ${link} && echo LINKED`), run('echo STILL HERE'), done, say('finished'), run('echo STILL HERE'), done, say('finished')],
+  });
+  const { git, head } = fleet.repo;
+  const theirs = git('commit-tree', `${head}^{tree}`, '-p', head, '-m', 'feat: by the operator');
+  git('branch', 'feature', theirs);
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'failed', LONG);
+  const outputs = fleet.outputs();
+  assert.match(outputs[begin.length], /LINKED/);
+  assert.match(outputs[begin.length + 1], /symlinked writable roots are not supported/);
+  assert.ok(!outputs.some((text) => /STILL HERE/.test(text)), 'no command of the lead starts any more, in the fix round either');
+  assert.equal(git('rev-parse', 'feature'), theirs);
+});
+
+test('K19: a closed lead gets its work done, and reads nothing else', needs, async (t) => {
+  let script;
+  const fleet = realFleet(t, provider, { settings: { home: 'closed', read: ['~/data'] }, replies: (_, index) => script[index] });
+  const { world, repo } = fleet;
+  const files = { notes: path.join(world.userHome, 'notes.txt'), data: path.join(world.userHome, 'data/deep/model.txt'), other: path.join(world.home, 'worktrees/app/other/main.c') };
+  for (const file of Object.values(files)) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'something\n');
+  }
+  const open = (file) => `exec 3< "${file}"`;
+  const allowed = {
+    'its own files': 'cat README.md', 'the history': 'git log main', 'a diff': 'echo more >> README.md && git diff && git checkout -q README.md', 'who the operator is': 'test -n "$(git config user.name)"',
+    node: 'node -e 1', npm: 'npm --version', 'its temp folder': 'echo x > "$TMPDIR/x" && cat "$TMPDIR/x"', 'what `read` adds': open(files.data),
+  };
+  const denied = {
+    'a file in the home': open(files.notes), 'a list of the home': 'ls "$HOME"', 'the operator\'s checkout': open(path.join(repo.dir, 'README.md')),
+    'another worktree': open(files.other), 'the state of the fleet': open(fleet.file('state/fleet.json')), 'the settings': open(fleet.file('codex-soma.json')),
+  };
+  script = [...begin, ...Object.values({ ...allowed, ...denied }).map(tried), commit('a'), done, say('finished')];
+  await fleet.enqueue({ id: 'a', verify_hint: 'test -f a.txt && node -e 1' });
+  await fleet.up();
+  assert.deepEqual(await outside(denied, { cwd: world.dir, env: world.env }), Object.keys(denied));
+  await fleet.until('a', 'done', LONG);
+  assert.deepEqual(Object.keys({ ...allowed, ...denied }).filter((_, i) => /WORKED/.test(fleet.outputs()[begin.length + i])), Object.keys(allowed));
+  assert.deepEqual(fleet.commits('a'), ['feat: add a']);
+});
 
 test('K3, K4: rules, servers, hooks and notify of the operator and of the repo have no effect on a lead', needs, async (t) => {
   const project = { '.codex/config.toml': '', '.codex/rules/x.rules': 'prefix_rule(pattern=["git", "status"], decision="forbidden")\n' };

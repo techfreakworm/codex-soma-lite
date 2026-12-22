@@ -277,5 +277,12 @@ If everything passes, the fleet should work with that version. If not, the names
 
 Two fleets on one machine need two folders and two tmux sockets: set `CODEX_SOMA_HOME` and `CODEX_SOMA_TMUX_SOCKET`.
 
-To remove everything: `codex-soma down --all`, `codex-soma clean ID` for every task, `codex mcp remove codex_soma` if you
-registered it, and delete `~/.codex-soma`.
+To remove everything:
+
+1. `codex-soma down --all`
+2. `codex-soma kill ID` for every task that isn't finished
+3. `codex-soma clean ID` for every task. It refuses when there is work that is nowhere else; `--force` deletes that too
+4. `codex mcp remove codex_soma`, if you registered it
+5. delete `~/.codex-soma`
+
+The branches `soma/<id>` stay, unless you add `--branch` in step 3.

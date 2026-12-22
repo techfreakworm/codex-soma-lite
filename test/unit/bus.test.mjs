@@ -716,6 +716,14 @@ test('soma_kill ends a row without a runner at once, and asks a runner to stop i
   await no('BAD_STATE', 'soma_kill', { lead: 'over', reason: 'x' });
 });
 
+test('a lead that was shut down a moment ago has no processes, so it can be stopped for good at once', async () => {
+  const home = newHome({ a: 'running' });
+  const { tool } = await holder(home);
+  updateFleet(home, (f) => { getRow(f, 'a').launched_at = T - 1000; });
+  writeJsonAtomic(paths(home).lead('a').runner, { pid: 999_999, start: 5, codex: null, children: [], phase: 'stopped', beat: T - 500 });
+  assert.equal((await tool('soma_kill', { lead: 'a', reason: 'x' })).status, 'killed');
+});
+
 test('a lead whose runner died but whose codex is still running is not declared dead', async () => {
   const home = newHome({ a: 'running' });
   const { tool } = await holder(home);

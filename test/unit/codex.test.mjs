@@ -1,0 +1,215 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { isAlive, waitFor, world } from '../helpers.mjs';
+import {
+  classifyFailure, descendants, isThreadId, leadArgv, leadEnv, orchArgv, parseEvent, renderEvent, runCodex, sweep, tomlString,
+  tomlValue,
+} from '../../lib/codex.mjs';
+
+const THREAD = '019a0000-000a-7000-8000-00000000000a';
+const bus = { node: '/n/node', script: '/p/bin/codex-soma-bus.mjs', env: { CODEX_SOMA_HOME: '/r', CODEX_SOMA_ROLE: 'lead', CODEX_SOMA_LEAD_ID: 'cr-1' } };
+const lead = (extra = {}) => leadArgv({
+  prompt: 'Do it.', model: 'gpt-6-luna', effort: 'low', roots: ['/g/wt', '/g/objects'], tmp: '/r/leads/cr-1/tmp', instructions: 'Rules', bus, ...extra,
+});
+/** The value given to `-c key=…`. */
+const setting = (argv, key) => {
+  const at = argv.findIndex((arg, i) => argv[i - 1] === '-c' && arg.startsWith(`${key}=`));
+  return at < 0 ? undefined : argv[at].slice(key.length + 1);
+};
+
+// ---------------------------------------------------------------------------------------------------------------- toml
+
+test('tomlString escapes what a TOML basic string cannot hold, and keeps the rest readable', () => {
+  assert.equal(tomlString('plain ✓'), '"plain ✓"');
+  assert.equal(tomlString('a "b" \\ c\n\td'), '"a \\"b\\" \\\\ c\\n\\td"');
+  assert.equal(tomlString('\u0000\u001b\u007f'), '"\\u0000\\u001b\\u007f"');
+  assert.equal(tomlString('x\ud800y'), '"x\\ufffdy"', 'TOML has no way to write half a surrogate pair');
+  assert.equal(tomlString('😀'), '"😀"');
+});
+
+test('tomlValue writes inline tables whose keys may hold dots, slashes and spaces', () => {
+  assert.equal(tomlValue({ command: 'x', args: ['a', 'b'], required: true, n: 1.5, 'a.b/c': 'd' }), '{command="x",args=["a","b"],required=true,n=1.5,"a.b/c"="d"}');
+  assert.throws(() => tomlValue(null), /TOML/);
+  assert.throws(() => tomlValue(Number.NaN), /TOML/);
+});
+
+// ---------------------------------------------------------------------------------------------------------------- argv
+
+test('a lead starts with the launch line of the plan', () => {
+  assert.deepEqual(lead(), [
+    'exec', '--json', '--ignore-user-config', '--ignore-rules',
+    '--disable', 'apps', '--disable', 'plugins', '--disable', 'goals', '--disable', 'image_generation',
+    '--disable', 'unbounded_connection_retries',
+    '-m', 'gpt-6-luna', '-c', 'model_reasoning_effort="low"', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"',
+    '-c', 'allow_login_shell=false', '-c', 'agents.enabled=false', '-c', 'web_search="disabled"', '-c', 'skills.include_instructions=false',
+    '-c', 'mcp_servers.codex_soma={command="/n/node",args=["/p/bin/codex-soma-bus.mjs"],env={CODEX_SOMA_HOME="/r",CODEX_SOMA_ROLE="lead",CODEX_SOMA_LEAD_ID="cr-1"},required=true,startup_timeout_sec=20,tool_timeout_sec=120,default_tools_approval_mode="approve"}',
+    '-c', 'developer_instructions="Rules"',
+    '-c', 'sandbox_workspace_write.writable_roots=["/g/wt","/g/objects"]', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
+    '-c', 'shell_environment_policy.set={TMPPREFIX="/r/leads/cr-1/tmp/zsh"}',
+    '--', 'Do it.',
+  ]);
+});
+
+test('a resume is the same line with the thread id, and a prompt can start with a dash', () => {
+  const start = lead();
+  const resume = lead({ threadId: THREAD, prompt: '--yes' });
+  assert.deepEqual(resume.slice(0, 3), ['exec', 'resume', THREAD]);
+  assert.deepEqual(resume.slice(3, -2), start.slice(1, -2));
+  assert.deepEqual(resume.slice(-2), ['--', '--yes']);
+});
+
+test('a thread id that is not a UUID is refused: codex would silently start an empty thread', () => {
+  for (const bad of ['', 'last', 'cr-1', `${THREAD}x`, 7]) {
+    assert.equal(isThreadId(bad), false);
+    assert.throws(() => lead({ threadId: bad }), { code: 'E_THREAD_ID' });
+  }
+  assert.equal(isThreadId(THREAD), true);
+});
+
+test('the orchestrator gets a read-only sandbox, no writable roots and may start outside a repository', () => {
+  const argv = orchArgv({ prompt: 'p', model: 'm', effort: 'high', instructions: 'i', bus });
+  assert.equal(setting(argv, 'sandbox_mode'), '"read-only"');
+  assert.equal(setting(argv, 'sandbox_workspace_write.writable_roots'), undefined);
+  assert.ok(argv.includes('--skip-git-repo-check'));
+  assert.ok(orchArgv({ threadId: THREAD, prompt: 'p', model: 'm', effort: 'high', instructions: 'i', bus }).includes('--skip-git-repo-check'));
+});
+
+test('no argument list can switch the sandbox or approvals off', () => {
+  for (const argv of [lead(), lead({ threadId: THREAD }), orchArgv({ prompt: 'p', model: 'm', effort: 'high', instructions: 'i', bus })]) {
+    assert.ok(!argv.some((arg) => /^--(dangerously|yolo|full-auto|approve-for-me|trust|add-dir)/.test(arg) || arg.includes('danger-full-access')));
+    assert.equal(setting(argv, 'approval_policy'), '"never"');
+  }
+});
+
+test('leads inherit a short list of variables and their own temp folder, never a secret', () => {
+  const env = leadEnv({ HOME: '/h', PATH: '/b', USER: 'u', LANG: 'C', CODEX_HOME: '/c', OPENAI_API_KEY: 'x', AWS_SECRET: 'y', TMPDIR: '/tmp/t', TMUX: 't', SHELL: '' }, { tmp: '/r/tmp' });
+  assert.deepEqual(env, { HOME: '/h', PATH: '/b', USER: 'u', LANG: 'C', CODEX_HOME: '/c', TMPDIR: '/r/tmp', TERM: 'dumb' });
+  assert.throws(() => leadEnv({ HOME: '/h' }, { tmp: '/t' }), { code: 'E_ENV' }, 'without PATH nothing would start');
+});
+
+// -------------------------------------------------------------------------------------------------------------- events
+
+const line = (value) => parseEvent(JSON.stringify(value));
+
+test('parseEvent names the events the runner acts on', () => {
+  assert.deepEqual(line({ type: 'thread.started', thread_id: THREAD }), { kind: 'thread', threadId: THREAD });
+  assert.deepEqual(line({ type: 'turn.completed', usage: { input_tokens: 5 } }), { kind: 'completed', usage: { input_tokens: 5 } });
+  assert.deepEqual(line({ type: 'turn.failed', error: { message: 'no' } }), { kind: 'failed', message: 'no' });
+  assert.deepEqual(line({ type: 'error', message: 'Reconnecting... 1/5' }), { kind: 'notice', message: 'Reconnecting... 1/5' });
+  assert.deepEqual(line({ type: 'item.completed', item: { type: 'agent_message', text: 'hi' } }), { kind: 'item', phase: 'completed', item: { type: 'agent_message', text: 'hi' } });
+  assert.deepEqual(line({ type: 'new.thing' }), { kind: 'other', type: 'new.thing' });
+  assert.equal(parseEvent('Reading additional input'), null);
+  assert.equal(parseEvent('42'), null);
+});
+
+test('renderEvent prints short lines and never passes terminal control codes through', () => {
+  const show = (value) => renderEvent(line(value));
+  assert.match(show({ type: 'item.started', item: { type: 'command_execution', command: '/bin/zsh -c "npm test"' } }), /\$ npm test/);
+  assert.equal(show({ type: 'item.completed', item: { type: 'command_execution', command: 'x', exit_code: 0, aggregated_output: 'lots' } }), null);
+  assert.match(show({ type: 'item.completed', item: { type: 'command_execution', command: 'x', exit_code: 2, aggregated_output: 'a\nboom' } }), /exit 2[\s\S]*boom/);
+  assert.match(show({ type: 'item.completed', item: { type: 'mcp_tool_call', tool: 'soma_report', arguments: { type: 'MILESTONE' }, status: 'completed' } }), /soma_report MILESTONE/);
+  assert.match(show({ type: 'item.completed', item: { type: 'mcp_tool_call', tool: 'soma_ask', arguments: {}, status: 'failed', error: { message: 'Transport closed' } } }), /Transport closed/);
+  assert.equal(show({ type: 'item.completed', item: { type: 'agent_message', text: 'a\u001b]0;owned\u0007b\u001b[31m' } }), 'a]0;ownedb[31m');
+  assert.match(show({ type: 'turn.completed', usage: { input_tokens: 208692, cached_input_tokens: 189006, output_tokens: 829 } }), /209k in.*189k cached.*829 out/);
+  assert.equal(renderEvent({ kind: 'other', type: 'x' }), null);
+});
+
+// ------------------------------------------------------------------------------------------------------------ failures
+
+test('failures are classified from the texts the real codex prints', () => {
+  const now = 1_000_000;
+  const cls = (input) => classifyFailure({ exitCode: 1, signal: null, sawThread: true, now, ...input })?.class ?? null;
+  assert.equal(cls({ exitCode: 0 }), null);
+  assert.equal(cls({ failedMessage: 'You’ve hit your usage limit. Upgrade to Pro … try again at 9:03 AM.' }), 'usage-limit');
+  assert.equal(cls({ failedMessage: 'unexpected status 401 Unauthorized: bad credentials, url: …' }), 'auth');
+  assert.equal(cls({ failedMessage: 'Connection failed: error sending request' }), 'network');
+  assert.equal(cls({ failedMessage: 'exceeded retry limit, last status: 429 Too Many Requests' }), 'transient');
+  assert.equal(cls({ failedMessage: 'something new' }), 'transient');
+  assert.equal(cls({ stderr: 'thread-store conflict: thread x already has an active writer', sawThread: false }), 'thread-busy');
+  assert.equal(cls({ stderr: 'Failed to create session: required MCP servers failed to initialize: codex_soma: No such file', sawThread: false }), 'bus');
+  assert.equal(cls({ stderr: 'Error: thread/resume: thread/resume failed: no rollout found for thread id x (code -32600)', sawThread: false }), 'thread');
+  assert.equal(cls({ exitCode: 2, sawThread: false }), 'config');
+  assert.equal(cls({ sawThread: false, stderr: 'Error loading config.toml' }), 'config');
+  assert.equal(cls({ exitCode: null, signal: 'SIGKILL' }), 'crash');
+  assert.equal(cls({ exitCode: 101 }), 'crash');
+  assert.equal(cls({ exitCode: 1 }), 'transient');
+});
+
+test('a usage limit lasts until the fullest window resets, or for the fallback when nothing is known', () => {
+  const now = 1_000_000_000;
+  const window = (used_percent, inSeconds) => ({ used_percent, window_minutes: 300, resets_at_s: now / 1000 + inSeconds });
+  const until = (rate) => classifyFailure({ exitCode: 1, failedMessage: 'hit your usage limit', sawThread: true, now, rate, fallbackMs: 60_000 }).until;
+  assert.equal(until({ primary: window(40, 100), secondary: window(100, 9000) }), now + 9_000_000);
+  assert.equal(until({ primary: window(100, -5), secondary: null }), now + 60_000, 'a reset in the past says nothing');
+  assert.equal(until(null), now + 60_000);
+});
+
+// ----------------------------------------------------------------------------------------------------------- processes
+
+/** Puts a script called `codex` first on PATH of a private folder, and returns the environment to run it with. */
+function fakeBinary(name, body) {
+  const dir = path.join(world.dir, `bin-${name}`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'codex'), `#!${process.execPath}\n${body}`, { mode: 0o755 });
+  return { ...world.env, PATH: `${dir}:${world.env.PATH}` };
+}
+const files = (name) => ({ turnsFile: path.join(world.dir, `${name}.jsonl`), stderrFile: path.join(world.dir, `${name}.err`) });
+
+test('runCodex hands over events in order, keeps the raw stream and the end of stderr', async () => {
+  const env = fakeBinary('ok', `
+    process.stdout.write('{"type":"thread.started","thread_id":"t"}\\nnot json\\n{"type":"turn.com');
+    setTimeout(() => { process.stdout.write('pleted","usage":{}}\\n{"type":"error","message":"no newline"}'); process.stderr.write('warned ' + process.argv.slice(2).join(' ')); process.exitCode = 3; }, 30);`);
+  const seen = [];
+  const run = runCodex({ argv: ['exec', 'x'], env, cwd: world.dir, onEvent: (event) => seen.push(event.kind), ...files('ok') });
+  assert.ok(run.pid > 0);
+  assert.deepEqual(await run.done, { exitCode: 3, signal: null, stderr: 'warned exec x', stopped: null });
+  assert.deepEqual(seen, ['thread', 'completed', 'notice']);
+  assert.equal(fs.readFileSync(files('ok').turnsFile, 'utf8').split('\n').length, 5);
+  assert.equal(fs.readFileSync(files('ok').stderrFile, 'utf8'), 'warned exec x\n');
+});
+
+test('a missing codex is an ordinary result, not an exception', async () => {
+  const result = await runCodex({ argv: [], env: { PATH: '/nonexistent' }, cwd: world.dir, ...files('none') }).done;
+  assert.equal(result.exitCode, 127);
+  assert.match(result.stderr, /codex.*ENOENT|ENOENT.*codex/);
+});
+
+test('stop interrupts first, and remembers that it did', async () => {
+  const env = fakeBinary('polite', "process.on('SIGINT', () => process.exit(1)); console.log('{\"type\":\"turn.started\"}'); setInterval(() => {}, 1000);");
+  const run = runCodex({ argv: [], env, cwd: world.dir, onEvent: () => run.stop('budget'), ...files('polite') });
+  assert.deepEqual(await run.done, { exitCode: 1, signal: null, stderr: '', stopped: 'budget' });
+});
+
+test('stop kills a codex that ignores it, and the command it left in a process group of its own', async () => {
+  const note = path.join(world.dir, 'orphan.pid');
+  const env = fakeBinary('stubborn', `
+    process.on('SIGINT', () => {});
+    const child = require('node:child_process').spawn('sleep', ['300'], { detached: true, stdio: 'ignore' });
+    require('node:fs').writeFileSync(${JSON.stringify(note)}, String(child.pid));
+    console.log('{"type":"turn.started"}'); setInterval(() => {}, 1000);`);
+  let started;
+  const ready = new Promise((resolve) => { started = resolve; });
+  const run = runCodex({ argv: [], env, cwd: world.dir, onEvent: started, graceMs: 100, ...files('stubborn') });
+  await ready;
+  const orphan = Number(fs.readFileSync(note, 'utf8'));
+  assert.ok(isAlive(orphan));
+  const result = await run.stop('stop');
+  assert.equal(result.signal, 'SIGKILL');
+  await waitFor(() => !isAlive(orphan), { timeout: 3000, what: 'the orphan to die' });
+});
+
+test('descendants follows the process tree, whatever group a process is in', async () => {
+  const table = '  1     0 Mon Dec 21 01:00:00 2026\n 10     1 Tue Dec 22 10:00:00 2026\n 11    10 Tue Dec 22 10:00:01 2026\n 12    11 Tue Dec  1 10:00:02 2026\n 20     1 Tue Dec 22 10:00:03 2026\n';
+  assert.deepEqual(await descendants(10, { ps: async () => table }), [
+    { pid: 11, start: Date.parse('2026-12-22T10:00:01Z') }, { pid: 12, start: Date.parse('2026-12-01T10:00:02Z') },
+  ]);
+});
+
+test('sweep spares a pid that now belongs to another process', async () => {
+  const killed = [];
+  const deps = { ps: async () => '', pidStart: (pid) => ({ 5: 1000, 6: 900_000 })[pid] ?? null, kill: (pid) => killed.push(pid) };
+  assert.deepEqual(await sweep([{ pid: 5, start: 1000 }, { pid: 6, start: 1000 }, { pid: 7, start: 1000 }], deps), [5]);
+  assert.deepEqual(killed, [5]);
+});

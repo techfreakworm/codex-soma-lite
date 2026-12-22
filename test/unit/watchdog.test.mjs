@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { createWorld } from '../helpers.mjs';
 import { loadConfig } from '../../lib/config.mjs';
 import { appendEvent, readStream, unread } from '../../lib/events.mjs';
@@ -8,7 +9,7 @@ import { enqueue, getRow, readFleet, updateFleet } from '../../lib/fleet.mjs';
 import { readJson, realDeps, writeJsonAtomic } from '../../lib/fsutil.mjs';
 import { pending, post } from '../../lib/mailbox.mjs';
 import { paths } from '../../lib/paths.mjs';
-import { tick } from '../../lib/watchdog.mjs';
+import { loop, tick } from '../../lib/watchdog.mjs';
 
 const START = 1_800_000_000_000;
 const MIN = 60_000;
@@ -33,7 +34,7 @@ function scene(t, ids, settings = {}) {
     ...realDeps, home: w.home, now: () => s.now, memory: {},
     isAlive: (pid) => pid === process.pid || s.alive.has(pid), pidStart: (pid) => (pid === process.pid ? 1 : s.alive.get(pid) ?? null),
     tmux: { list: async () => s.sessions, capture: async (name) => `last words of ${name}` },
-    launchRunner: async (id) => { s.launched.push(id); }, startGate: async (id) => { s.gates.push(id); },
+    launchRunner: async (id) => { s.launched.push(id); }, startGate: async (id) => { s.gates.push(id); }, launchOrch: async () => { s.launched.push('orch'); },
     endLeftovers: async ({ known, dir }) => { s.swept.push(...known.map(({ pid }) => pid)); s.searched = dir; return []; },
     toast: async (toast) => { s.toasts.push(toast); return true; }, wake: async (call) => { s.wakes.push(call.text); return s.wakeResult; },
   };
@@ -198,6 +199,30 @@ test('a finished task is checked by a worker, and only then done', async (t) => 
     ['VERIFY', 'a', { status: 'pass', source: 'task', exit_code: 0, secs: 3, round: 1 }],
     ['WRITEBACK_OK', 'a', { target: 'branch', ref: 'soma/a', head: 'abc', ahead: 2, signed: true, verify: 'pass', verify_source: 'task' }],
   ]);
+});
+
+test('an order that came while the checks ran is carried out, not filed away', async (t) => {
+  const s = completing(t);
+  post(s.home, 'a', { kind: 'budget', text: 'nearly spent' });
+  s.verdict();
+  post(s.home, 'a', { kind: 'message', text: 'Also update the changelog' });
+  await s.tick();
+  assert.deepEqual([s.row('a').status, s.row('a').reason, s.launched], ['running', 'new orders', ['a']]);
+  assert.deepEqual(s.types(), ['VERIFY']);
+  const other = completing(t);
+  post(other.home, 'a', { kind: 'budget', text: 'nearly spent' });
+  other.verdict();
+  await other.tick();
+  assert.equal(other.row('a').status, 'done', 'a note about the budget is no order');
+});
+
+test('a fix round on a spent budget says that it is spent', async (t) => {
+  const s = completing(t);
+  s.file('a', 'budgetTripped', {});
+  s.verdict({ pass: false, reasons: ['Tests fail.'] });
+  await s.tick();
+  assert.equal(s.row('a').status, 'running');
+  assert.ok(!fs.existsSync(s.p.lead('a').budgetTripped), 'whoever trips it again writes the event that somebody hears');
 });
 
 test('a lead that was killed a moment ago is not announced as done', async (t) => {
@@ -455,3 +480,72 @@ test('every tick leaves a sign of life', async (t) => {
   assert.equal(readJson(s.p.watchdog).beat, START + 5000);
 });
 
+
+// ------------------------------------------------------------------------------------------- the watchdog and the orchestrator
+
+test('one round that fails does not end the watchdog', async (t) => {
+  const s = scene(t, ['a']);
+  const said = [];
+  let rounds = 0;
+  s.deps.print = (line) => said.push(line);
+  s.deps.sleep = async () => {
+    rounds += 1;
+    if (rounds === 1) fs.chmodSync(path.dirname(s.p.watchdog), 0o500); // a full disk fails at the same calls
+    if (rounds === 2) fs.chmodSync(path.dirname(s.p.watchdog), 0o700);
+    if (rounds === 4) process.listeners('SIGTERM').at(-1)(); // only the one of the loop: the test runner and the helpers have theirs
+  };
+  await loop(s.deps);
+  assert.equal(rounds, 4);
+  assert.match(said.join('\n'), /!! tick: .*EACCES/);
+  assert.match(said.at(-1), /stopped/);
+});
+
+test('a headless orchestrator that died is started again, with longer and longer pauses', async (t) => {
+  const s = scene(t, []);
+  const lease = (more) => writeJsonAtomic(s.p.lease, { seq: 1, holder_id: 'orch-1', kind: 'headless', pid: 900, pid_start: 5000, wake: null, heartbeat_at: s.now, ...more });
+  const starts = async (ms) => { const before = s.launched.length; await s.tick(ms); return s.launched.length - before; };
+  s.alive.set(900, 5000);
+  lease();
+  assert.equal(await starts(MIN), 0, 'it is alive');
+  s.alive.delete(900);
+  assert.deepEqual([await starts(1000), await starts(1000), await starts(58_000)], [1, 0, 0], 'once, and then it gets time to come up');
+  assert.deepEqual([await starts(2000), await starts(4 * MIN), await starts(MIN)], [1, 0, 1], 'after a minute, and then after five');
+  assert.deepEqual(s.events().filter(([type]) => type === 'REVIVED').map(([, lead, { attempt }]) => [lead, attempt]), [[null, 1], [null, 2], [null, 3]]);
+  lease({ kind: 'session' });
+  assert.equal(await starts(60 * MIN), 0, 'a session of somebody\'s is not ours to start');
+  fs.rmSync(s.p.lease);
+  assert.equal(await starts(60 * MIN), 0, 'whoever ends in good order gives the lease back');
+});
+
+test('the fleet says that it has run dry each time it does', async (t) => {
+  const s = scene(t, ['a']);
+  await s.tick();
+  const dry = () => s.types().filter((type) => type === 'FLEET_DRAINED').length;
+  for (const times of [1, 2]) {
+    s.set('a', 'failed', { reason: 'no way' });
+    await s.tick(1000);
+    await s.tick(1000);
+    assert.equal(dry(), times);
+    s.set('a', 'running', { launched_at: s.now });
+    s.runner('a', 101);
+    await s.tick(1000);
+  }
+});
+
+test('a notification is shown once, also while nothing can be written down', async (t) => {
+  const s = scene(t, ['a']);
+  s.set('a', 'waiting', { launched_at: START });
+  s.runner('a', 101);
+  appendEvent(s.home, 'a', { type: 'NEEDS_INPUT', payload: { question_id: 'q1', question: 'Which?' } });
+  const state = path.dirname(s.p.cursors);
+  fs.mkdirSync(state, { recursive: true });
+  fs.chmodSync(state, 0o500);
+  for (let i = 0; i < 3; i += 1) await tick(s.deps).catch(() => {});
+  fs.chmodSync(state, 0o700);
+  await s.tick(1000);
+  await s.tick(1000);
+  assert.equal(s.toasts.filter(({ title }) => /a needs an answer/.test(title)).length, 1);
+  appendEvent(s.home, 'a', { type: 'NEEDS_INPUT', payload: { question_id: 'q2', question: 'And now?' } });
+  await s.tick(1000);
+  assert.equal(s.toasts.filter(({ title }) => /a needs an answer/.test(title)).length, 2);
+});

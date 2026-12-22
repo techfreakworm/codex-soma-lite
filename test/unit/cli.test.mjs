@@ -27,6 +27,7 @@ if (args[0] === 'login') { if (fs.existsSync(process.env.HOME + '/logged-out')) 
 if (args[0] === 'debug') console.log(JSON.stringify({ models: [['gpt-6.3-astra', 'code_mode_only', ['low', 'high']], ['gpt-6-luna', 'code_mode_only', ['low']], ['gpt-5.5', undefined, ['low']]]
   .filter(([slug]) => !(slug === 'gpt-6.3-astra' && fs.existsSync(process.env.HOME + '/logged-out'))).map(([slug, tool_mode, levels]) => ({ slug, tool_mode, supported_reasoning_levels: levels.map((effort) => ({ effort })) })) }));
 if (args[0] === 'mcp') fs.appendFileSync(config, '[mcp_servers.codex_soma]\\n');
+if (args[0] === 'sandbox' && args.includes('git')) process.exit(require('node:child_process').spawnSync('git', args.slice(args.lastIndexOf('git') + 1), { stdio: 'inherit' }).status);
 if (args[0] === 'sandbox') console.log(process.env.HOME && fs.existsSync(process.env.HOME + '/leaky') ? '~/.ssh\\ntried' : 'tried');
 if (args[0] === 'app-server') require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line); if (m.id === undefined) return;
@@ -203,7 +204,11 @@ test('clean removes the worktree of a finished task, and its branch when that is
   fs.writeFileSync(path.join(tree.dir, 'x.txt'), 'x');
   for (const args of [['add', '.'], ['commit', '-qm', 'feat: x']]) assert.equal((await run('git', ['-C', tree.dir, ...args], { env: s.w.env })).code, 0);
   const refused = await s.cli('clean', 'a', '--branch');
-  assert.deepEqual([refused.code, /1 commit.*not in main.*--force/.test(refused.err), fs.existsSync(tree.dir)], [3, true, true], refused.err);
+  assert.deepEqual([refused.code, /not in main: [0-9a-f]+ feat: x\n.*--force/.test(refused.err), fs.existsSync(tree.dir)], [3, true, true], refused.err);
+  fs.writeFileSync(path.join(tree.dir, 'hours of work.txt'), '');
+  const careful = await s.cli('clean', 'a');
+  assert.deepEqual([careful.code, /not committed: hours of work\.txt/.test(careful.err)], [3, true], careful.err);
+  fs.rmSync(path.join(tree.dir, 'hours of work.txt'));
   assert.match(await s.ok('clean', 'a'), /soma\/a stays/);
   assert.ok(!fs.existsSync(tree.dir));
   assert.deepEqual([s.row('a').worktree, s.row('a').branch], [null, 'soma/a']);

@@ -269,10 +269,10 @@ test('a lead can go on committing when git has packed the refs of the repository
   await commit(tree.dir, 'work');
 
   const second = await prepare({ ...where, id: `${id}-b` });
-  await discard(tree);
+  await discard(tree, { sandbox: SANDBOX });
   repo.git('pack-refs', '--all');
   assert.ok(fs.existsSync(folder), 'another lead still needs it');
-  await discard(second, { alsoBranch: true });
+  await discard(second, { sandbox: SANDBOX, alsoBranch: true });
   assert.ok(!fs.existsSync(folder), 'the last one leaves nothing behind');
 });
 
@@ -304,9 +304,11 @@ test('a finished worktree is removed, and its branch only when asked and merged'
   await commit(tree.dir, 'work');
   fs.writeFileSync(path.join(tree.dir, 'left over'), '');
   const branches = () => repo.git('branch', '--format=%(refname:short)').split('\n').filter(Boolean).sort();
-  await assert.rejects(discard(tree, { alsoBranch: true }), { code: 'E_NOT_MERGED', message: /1 commit/ });
-  assert.ok(fs.existsSync(tree.dir), 'a refusal changes nothing');
-  await discard(tree);
+  await assert.rejects(discard(tree, { sandbox: SANDBOX }), { code: 'E_UNSAVED', message: /not committed: left over/ });
+  await assert.rejects(discard(tree, { sandbox: SANDBOX, alsoBranch: true }), { code: 'E_UNSAVED', message: /not committed: left over\n.*not in main: [0-9a-f]{7,} work\n.*--force/ });
+  assert.ok(fs.existsSync(path.join(tree.dir, 'left over')), 'a refusal changes nothing');
+  assert.deepEqual(branches(), ['main', `soma/${id}`]);
+  await discard(tree, { sandbox: SANDBOX, ours: ['left over'] }); // our own check had made it
   assert.ok(!fs.existsSync(tree.dir) && !fs.existsSync(tree.gitdir));
   assert.deepEqual(branches(), ['main', `soma/${id}`]);
 
@@ -314,8 +316,20 @@ test('a finished worktree is removed, and its branch only when asked and merged'
   const merged = await prepare(second.where);
   await commit(merged.dir, 'work');
   second.repo.git('merge', '--quiet', `soma/${second.id}`);
-  await discard(merged, { alsoBranch: true });
+  await discard(merged, { sandbox: SANDBOX, alsoBranch: true });
+  assert.ok(!fs.existsSync(merged.dir));
   assert.equal(second.repo.git('branch', '--format=%(refname:short)').trim(), 'main');
+});
+
+test('with force everything goes, also when nobody can look what there is', async () => {
+  const { repo, where } = await setup();
+  const tree = await prepare(where);
+  await commit(tree.dir, 'work');
+  fs.writeFileSync(path.join(tree.dir, 'left over'), '');
+  const nowhere = { ...SANDBOX, env: { ...world.env, PATH: '/usr/bin:/bin' } }; // no codex there, so no sandbox to look in
+  await assert.rejects(discard(tree, { sandbox: nowhere }), { code: 'E_UNSAVED', message: /could not look.*--force/s });
+  await discard(tree, { force: true, alsoBranch: true });
+  assert.deepEqual([fs.existsSync(tree.dir), repo.git('for-each-ref', '--format=%(refname:short)', 'refs/heads')], [false, 'main']);
 });
 
 test('what somebody removed by hand is no obstacle to cleaning up the rest', async () => {
@@ -349,7 +363,7 @@ test('a branch whose base is gone is only deleted when somebody insists', async 
   repo.git('branch', 'topic');
   const tree = await prepare({ ...where, base: 'topic' });
   repo.git('branch', '-D', 'topic');
-  await assert.rejects(discard(tree, { alsoBranch: true }), { code: 'E_NOT_MERGED', message: /topic/ });
+  await assert.rejects(discard(tree, { sandbox: SANDBOX, alsoBranch: true }), { code: 'E_UNSAVED', message: /topic/ });
   assert.ok(fs.existsSync(tree.dir));
   await discard(tree, { alsoBranch: true, force: true });
   assert.equal(repo.git('for-each-ref', 'refs/heads/soma'), '', id);

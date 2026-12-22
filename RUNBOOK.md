@@ -126,8 +126,8 @@ Merge the branch however you like. Then clean up:
 codex-soma clean export-csv --branch
 ```
 
-This removes the worktree and the branch. If the branch has commits that aren't in the base branch, it refuses and
-changes nothing; `--force` deletes it anyway. Without `--branch` the branch stays. Please don't use `git worktree remove`
+This removes the worktree and the branch. If there are files that aren't committed, or commits that aren't in the base
+branch, it lists them and changes nothing; `--force` deletes them anyway. Without `--branch` the branch stays. Please don't use `git worktree remove`
 for this, because it runs git inside the worktree. A failed or killed task can't be resumed after `clean`.
 
 ## Stopping, sleeping, rebooting

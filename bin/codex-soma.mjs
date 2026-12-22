@@ -658,7 +658,12 @@ async function clean(args) {
   if (!FINISHED.includes(row.status)) throw new SomaError('E_BAD_STATE', `${id} is ${row.status}. Only a task that is done, failed or killed can be cleaned up`);
   if (!row.worktree) throw new SomaError('E_BAD_STATE', `${id} has no worktree`);
   await withLock(p.lead(id).runnerLock, async () => {
-    await discard(readTree(p.home, id), { alsoBranch, force });
+    const tree = readTree(p.home, id);
+    const look = async () => {
+      const { config } = loadConfig(p.home);
+      return { tmp: p.lead(id).tmp, env, limits: await limitsOf(p.home, config, config.repos[row.repo], { env, common: tree.common }) };
+    };
+    await discard(tree, { alsoBranch, force, sandbox: force ? null : await look(), ours: row.gate_result?.verify_files ?? [] });
     updateFleet(p.home, (fleet) => { Object.assign(getRow(fleet, id), { worktree: null, ...(alsoBranch && { branch: null, base_sha: null }) }); });
   }, { timeoutMs: 2000 });
   say(`removed the worktree of ${id}. ${alsoBranch ? `Its branch ${row.branch} is gone too` : `Its branch ${row.branch} stays`}`);

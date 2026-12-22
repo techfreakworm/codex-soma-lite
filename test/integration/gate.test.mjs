@@ -156,6 +156,24 @@ test('an old verdict says nothing about newer commits', needsTmux, async (t) => 
   assert.equal(fleet.events('GATE_FAILED')[0].payload.round, 1, 'the rounds start again after a resume');
 });
 
+test('a check does not count a file that only lies there, because git ignores it', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    repo: { files: { 'README.md': '# fixture\n', '.gitignore': 'build/\nnode_modules/\n' } },
+    settings: { setup: 'mkdir -p node_modules && echo ok > node_modules/dependency' },
+    leads: {
+      a: [
+        [started, harness(), change('a'), { sh: 'mkdir build && echo by hand > build/result' }, completed()],
+        [{ sh: 'git add -f build/result && git commit -q -m "feat: add the result"' }, completed()],
+      ],
+    },
+  });
+  await fleet.enqueue({ id: 'a', verify_hint: 'cat node_modules/dependency && cat build/result' });
+  await fleet.up();
+  await fleet.until('a', 'done');
+  assert.deepEqual(fleet.events('VERIFY').map(({ payload }) => payload.status), ['fail', 'pass'], 'whoever takes the branch does not get that file');
+  assert.equal(fleet.events('GATE_FAILED').length, 1);
+});
+
 test('files that the verify command makes are not held against the lead', needsTmux, async (t) => {
   const fleet = createFleet(t, { leads: { a: [[started, harness(), change('a'), completed()], [change('b'), completed()]] } });
   await fleet.enqueue({ id: 'a', verify_hint: 'mkdir -p out && date > out/report.txt; test -f b.txt' });

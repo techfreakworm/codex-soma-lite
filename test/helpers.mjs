@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const PACKAGE_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 export const CLI = path.join(PACKAGE_ROOT, 'bin/codex-soma.mjs');
@@ -254,6 +254,46 @@ export function createRepo(world, { name = 'repo', branch = 'main', files = { 'R
   return { dir, branch, head, git, commit, signingKey };
 }
 
+/**
+ * Puts test/fixtures/fake-codex.mjs first on this world's PATH as `codex`, playing `script` (the format is described
+ * there). Returns a controller:
+ *   script(next)              replaces the script; turns already played stay played
+ *   log(type)                 everything it logged, or only entries of one type, oldest first
+ *   invocations(filter)       its `invocation` entries, e.g. invocations({ command: 'resume', lead: 'a' })
+ *   toolCalls(lead, tool)     bus calls with their arguments and replies
+ *   release(name)             lets a turn go on that waits at { hold: name }
+ *   assertClean()             throws if it refused a command line, ran out of script or crashed
+ */
+export function installFakeCodex(world, script = {}) {
+  const dir = path.join(world.dir, 'fake-codex');
+  fs.mkdirSync(path.join(dir, 'released'), { recursive: true });
+  const setScript = (next) => {
+    fs.writeFileSync(path.join(dir, 'script.next'), JSON.stringify(next));
+    fs.renameSync(path.join(dir, 'script.next'), path.join(dir, 'script.json'));
+  };
+  setScript(script);
+  fs.writeFileSync(path.join(world.bin, 'codex'), [
+    '#!/usr/bin/env node', `process.env.FAKE_CODEX_DIR = ${JSON.stringify(dir)};`,
+    `import(${JSON.stringify(pathToFileURL(FAKE_CODEX).href)}).then((fake) => fake.main());`, '',
+  ].join('\n'), { mode: 0o755 });
+  const log = (type) => {
+    const file = path.join(dir, 'log.ndjson');
+    if (!fs.existsSync(file)) return [];
+    const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    return type ? lines.filter((entry) => entry.type === type) : lines;
+  };
+  return {
+    dir, script: setScript, log,
+    invocations: (filter = {}) => log('invocation').filter((entry) => Object.entries(filter).every(([key, value]) => entry[key] === value)),
+    toolCalls: (lead, tool) => log('tool').filter((entry) => entry.lead === lead && (!tool || entry.tool === tool)),
+    release: (name) => fs.writeFileSync(path.join(dir, 'released', name), ''),
+    assertClean() {
+      const bad = log().filter((entry) => entry.refused || entry.type === 'unscripted' || entry.type === 'crash');
+      if (bad.length > 0) throw new Error(`fake-codex: ${bad.map((entry) => entry.refused ?? entry.error ?? `turn ${entry.turn} of ${entry.lead} has no script; prompt: ${entry.prompt}`).join('\n')}`);
+    },
+  };
+}
+
 export const sleep = (ms) => delay(ms);
 
 /**
@@ -281,7 +321,7 @@ export async function waitFor(predicate, { timeout = 10_000, interval = 50, what
 // ----------------------------------------------------------------------------------------------- this process's own world
 
 /** The world of this test file. process.env already points at it. */
-export const world = createWorld({ label: path.basename(process.argv[1] ?? 'tests').replace(/\.test\.mjs$/, '') });
+export const world = createWorld({ label: path.basename(process.argv[1] ?? 'tests').replace(/(\.test)?\.mjs$/, '') });
 for (const name of Object.keys(process.env)) {
   if (/^(CODEX|GIT_|TMUX|SOMA)/.test(name) && !name.startsWith('CODEX_SOMA_TEST_')) delete process.env[name];
 }

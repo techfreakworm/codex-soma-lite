@@ -331,6 +331,23 @@ test('codex sandbox: exit codes, environment, and the command it leaves behind w
     const [real, fake] = await Promise.all([both.real, both.fake].map((side) => run(side, command).ended));
     assert.deepEqual([fake.code, fake.signal, fake.stdout, fake.stderr], [real.code, real.signal, real.stdout, real.stderr], command.join(' '));
   }
+  // What a profile denies stays unreadable: the runner relies on that before it starts a lead.
+  const secrets = ['.keys/id', '.keys/sub/deeper', '.tool-a', '.tool-b/login', 'work/app/.env.local', 'work/.env'];
+  const others = ['.keys-of-somebody-else', 'work/app/readme', '.fleet/tree/.env', 'work/app/environment', '.keys/allowed/list'];
+  const rules = { '~/.keys': 'deny', '~/.keys/allowed': 'read', '~/.tool*': 'deny', '~/.tool*/**': 'deny', '~/[!.]*/**/.env*': 'deny' };
+  const answers = await Promise.all([both.real, both.fake].map(async (side) => {
+    for (const name of [...secrets, ...others]) {
+      const file = path.join(side.world.userHome, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'made up\n');
+    }
+    const table = Object.entries(rules).map(([name, access]) => `"${name}"="${access}"`).join(',');
+    const { stdout } = await start(side.bin, ['sandbox', '-P', 'p', '-c', `permissions.p={extends=":workspace",filesystem={${table}}}`, '-C', side.repo.dir, '--', '/bin/sh', '-c',
+      'for f in "$@"; do ( exec 3< "$HOME/$f" ) 2>/dev/null && echo "$f"; done; ls "$HOME/.keys" >/dev/null 2>&1 && echo listed; true', 'sh', ...secrets, ...others], { cwd: side.world.dir, env: side.world.env }).ended;
+    return stdout.trim().split('\n');
+  }));
+  assert.deepEqual(answers, [others, others]);
+
   for (const [side, mark] of [[both.real, 8101], [both.fake, 8102]]) {
     const pattern = `^sleep ${mark}$`;
     const alone = run(side, ['/bin/sh', '-c', `sleep ${mark}; true`]);

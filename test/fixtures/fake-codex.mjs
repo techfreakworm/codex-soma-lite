@@ -1,7 +1,8 @@
 // A stand-in for the `codex` 0.174 binary, for integration tests. It parses the real command line, starts the MCP
 // servers it is given, plays a scripted turn, prints Codex's --json events, writes a rollout and exits the way Codex
-// does. No model, no network, no sandbox. The behaviour was measured on the real binary (docs/research/codex-cli-0.174.md),
-// and test/contract/parity.test.mjs runs both side by side.
+// does. No model, no network, and no sandbox but for one thing: `codex sandbox` keeps files unreadable that the profile
+// denies, because the runner tries that before it starts a lead. The behaviour was measured on the real binary
+// (docs/research/codex-cli-0.174.md), and test/contract/parity.test.mjs runs both side by side.
 //
 // It is stricter than Codex in one way: what docs/plan.md forbids (bypass flags, trust, network, full access, a -c value
 // that isn't TOML) is refused with exit 2 and logged as `refused`, so a test can't miss it.
@@ -219,6 +220,9 @@ function forbidden(options, config, raw) {
   ]) if (options[flag]) return `${flag} is never allowed`;
   if ([config.sandbox_mode, ...(options['--sandbox'] ?? [])].includes('danger-full-access')) return 'full disk access';
   if (config.sandbox_workspace_write?.network_access) return 'network access';
+  const profile = config.permissions?.[config.default_permissions];
+  if (config.default_permissions && !profile && !config.default_permissions.startsWith(':')) return `the profile ${config.default_permissions} is selected and not defined`;
+  if (profile?.network?.enabled && !config.features?.network_proxy) return 'network without network_proxy: codex would ignore the list of hosts and open the sandbox';
   if (raw.length > 0) return `the value of ${raw.join(', ')} is not TOML, so Codex would use its raw text`;
   return null;
 }
@@ -769,7 +773,23 @@ async function exec(argv, before) {
   finish(0);
 }
 
-/** `codex sandbox`: runs the command unsandboxed. Like the real one it leaves the command behind when it is killed. */
+/**
+ * What `sandbox-exec` needs to know to deny what a profile denies: SBPL text. Everything else is allowed. In codex the more
+ * specific rule wins; in SBPL it is the later one.
+ */
+function denials({ filesystem = {} } = {}) {
+  const home = process.env.HOME ?? '/';
+  const rules = Object.entries(filesystem).filter(([name, access]) => typeof access === 'string' && !name.startsWith(':'));
+  const depth = ([name]) => name.split('/').length;
+  return ['(version 1)', '(allow default)', ...rules.sort((a, b) => depth(a) - depth(b)).map(([name, access]) => {
+    const file = name.replace(/^~/, home);
+    const pattern = file.replaceAll(/[.+^${}()|\\]/g, '\\$&').replaceAll('[!', '[^').replaceAll(/\*\*\/|\*\*|\*/g, (star) => ({ '**/': '(.*/)?', '**': '.*', '*': '[^/]*' })[star]);
+    const where = file.includes('*') ? `(regex #"^${pattern}$")` : `(subpath ${JSON.stringify(file)})`;
+    return `(${access === 'deny' ? 'deny' : 'allow'} file-read* ${where})`;
+  })].join('');
+}
+
+/** `codex sandbox`: like the real one it leaves the command behind when it is killed. */
 function sandbox(argv) {
   const { options, positionals } = parse(argv, SANDBOX_OPTIONS, { trailing: true });
   const { config, raw } = configOf(options);
@@ -781,7 +801,9 @@ function sandbox(argv) {
   if (profile && !profile.startsWith(':') && !config.permissions?.[profile]) {
     throw new CodexError('Error: default_permissions requires a `[permissions]` table');
   }
-  const child = spawn(positionals[0], positionals.slice(1), {
+  const [program, ...args] = fs.existsSync('/usr/bin/sandbox-exec')
+    ? ['/usr/bin/sandbox-exec', '-p', denials(config.permissions?.[profile]), ...positionals] : positionals;
+  const child = spawn(program, args, {
     cwd, stdio: 'inherit', env: { ...process.env, CODEX_SANDBOX: 'seatbelt', CODEX_SANDBOX_NETWORK_DISABLED: '1' },
   });
   child.once('error', () => {

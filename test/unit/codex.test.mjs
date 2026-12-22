@@ -216,8 +216,28 @@ test('sweep spares a pid that now belongs to another process', async () => {
 
 test('run returns what a command printed, and never throws', async () => {
   assert.deepEqual(await run('/bin/sh', ['-c', 'echo out; echo err >&2; exit 4']), { code: 4, signal: null, stdout: 'out\n', stderr: 'err\n', timedOut: false });
-  assert.equal((await run('no-such-command', [])).code, 127);
+  const missing = await run('no-such-command', []);
+  assert.deepEqual([missing.code, missing.signal, /ENOENT/.test(missing.stderr)], [null, null, true], 'it has no exit code, because it never ran');
   const slow = await run('sleep', ['30'], { timeoutMs: 50 });
   assert.equal(slow.timedOut, true);
   assert.equal(slow.signal, 'SIGKILL');
+});
+
+test('run ends with its command, not with what the command left running', async () => {
+  const started = Date.now();
+  const server = await run('/bin/sh', ['-c', 'sleep 20 & echo $!; exit 3'], { group: true });
+  assert.equal(server.code, 3);
+  await waitFor(() => !isAlive(Number(server.stdout)), { what: 'the rest of the group to be ended' });
+  // A daemon leaves the group, and still holds the pipe.
+  const daemon = "const c = require('node:child_process').spawn('sleep', ['20'], { detached: true, stdio: 'inherit' }); console.log(c.pid); c.unref();";
+  const left = await run(process.execPath, ['-e', daemon], { group: true });
+  process.kill(Number(left.stdout));
+  assert.equal(left.code, 0);
+  assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+});
+
+test('run keeps the end of a very long output', async () => {
+  const { stdout } = await run('/bin/sh', ['-c', 'head -c 9500000 /dev/zero | tr "\\0" x; echo the end']);
+  assert.ok(stdout.endsWith('the end\n'));
+  assert.ok(stdout.length < 9_000_000);
 });

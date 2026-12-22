@@ -95,6 +95,9 @@ export const hasTmux = spawnSync('tmux', ['-V'], { stdio: 'ignore' }).status ===
 export const needsTmux = { skip: hasTmux ? false : 'tmux is not installed' };
 
 const ownSockets = new Set();
+const assertOwnSocket = (socket) => {
+  if (!ownSockets.has(assertSafeSocket(socket))) throw new Error(`test guard: ${socket} was not made by this process`);
+};
 
 /** A tmux socket name no other test and no real fleet uses. */
 export function uniqueSocket() {
@@ -105,13 +108,14 @@ export function uniqueSocket() {
 
 /** Runs tmux on a socket this process made. Returns {status, stdout, stderr}. */
 export function tmux(socket, ...args) {
-  if (!ownSockets.has(assertSafeSocket(socket))) throw new Error(`test guard: ${socket} was not made by this process`);
+  assertOwnSocket(socket);
   const run = spawnSync('tmux', ['-L', socket, ...args], { encoding: 'utf8', timeout: 10_000 });
   return { status: run.status, stdout: run.stdout ?? '', stderr: run.stderr ?? '' };
 }
 
 /** Kills the tmux server behind a socket this process made, and nothing else. */
 export function killTmux(socket) {
+  assertOwnSocket(socket);
   if (!hasTmux) return;
   tmux(socket, 'kill-server');
   const file = path.join(process.env.TMUX_TMPDIR ?? '/tmp', `tmux-${process.getuid()}`, socket);

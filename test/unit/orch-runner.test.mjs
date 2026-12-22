@@ -137,6 +137,20 @@ test('it does not take the fleet from a living orchestrator, and gives way when 
   assert.equal(readLease(s.w.home).holder_id, 'someone', 'and leaves the lease of the other alone');
 });
 
+test('a mistake in the settings does not end it', async (t) => {
+  const s = scene(t, [[]]);
+  const running = s.start();
+  await waitFor(() => s.printed.some((line) => line.includes('orchestrator ready')), { what: 'the orchestrator' });
+  const good = fs.readFileSync(s.p.config, 'utf8');
+  fs.writeFileSync(s.p.config, `${good}, oops`);
+  await waitFor(() => s.printed.some((line) => /old settings/.test(line)), { what: 'a complaint' });
+  s.tell('still there?');
+  await waitFor(() => s.calls() === 1, { what: 'the turn' });
+  fs.writeFileSync(s.p.config, good);
+  assert.equal(await s.stop(running), 'stopped');
+  assert.equal(s.printed.filter((line) => /old settings/.test(line)).length, 1, 'said once');
+});
+
 test('at its own cap it stops taking turns, says so once, and goes on when the cap is raised', async (t) => {
   const s = scene(t, [[{ usage: 1500 }, { sleep: 5000 }], []], { orch: { tokens: 1000 } });
   s.tell('one');

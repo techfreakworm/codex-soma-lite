@@ -200,6 +200,17 @@ test('the git folder is put back as it was, without following a link', async () 
   assert.equal((await inTree(tree.dir, 'rev-parse', '--absolute-git-dir')).stdout.trim(), tree.gitdir);
 });
 
+test('a worktree whose files name each other by relative paths is as git has made it', async () => {
+  const { repo, where } = await setup();
+  repo.git('config', 'worktree.useRelativePaths', 'true');
+  const tree = await prepare(where);
+  assert.match(fs.readFileSync(path.join(tree.dir, '.git'), 'utf8'), /^gitdir: \.\./, 'or this test tests nothing');
+  assert.deepEqual(restoreGitFolder(tree), []);
+  fs.writeFileSync(path.join(tree.dir, '.git'), 'gitdir: /somewhere/else\n');
+  assert.deepEqual(restoreGitFolder(tree), ['.git']);
+  assert.equal((await inTree(tree.dir, 'rev-parse', '--absolute-git-dir')).stdout.trim(), tree.gitdir);
+});
+
 test('what a lead puts in the place of a git file is removed, and nothing behind it is touched', async () => {
   const { repo, id, where } = await setup();
   const tree = await prepare(where);

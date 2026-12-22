@@ -117,6 +117,22 @@ test('an entry that matches thousands of files does not make the command line lo
   assert.ok(unnamed[0].startsWith(`${LINKS}/many/`));
 });
 
+test('for every pattern a file that it closes is tried, if there is one nearby', async () => {
+  const home = path.join(world.dir, 'patterns');
+  const put_ = (name) => { fs.mkdirSync(path.dirname(path.join(home, name)), { recursive: true }); fs.writeFileSync(path.join(home, name), ''); };
+  for (const name of ['code/app/src/a.js', 'code/other/deep/.env.local', 'work/x/.env', '.hidden/tool/login', 'Documents/private/only.pem', 'far/1/2/3/4/key.p12']) put_(name);
+  const of = async (deny, more = {}) => (await limitsOf(world.home, { deny_read: deny }, {}, { env: { ...world.env, HOME: home }, ...more })).unnamed.map((file) => path.relative(home, file));
+  assert.deepEqual(await of(['~/[!.]*/**/.env*']), ['work/x/.env'], 'the nearest one');
+  assert.deepEqual(await of(['~/[!.]*/**/.env*'], { common: path.join(home, 'code/app/.git') }), ['code/other/deep/.env.local'], 'and best of all from the projects next to this one');
+  assert.deepEqual(await of(['~/.hidden*/**', '~/**/*.p12', '~/nothing/*/here']), ['.hidden/tool', 'far/1/2/3/4/key.p12']);
+  assert.deepEqual(await of(['~/**/*.pem']), [], 'macOS would ask the operator before anybody may look in there');
+  for (let i = 0; i < 700; i += 1) fs.mkdirSync(path.join(home, `heap/${i}`), { recursive: true });
+  put_('heap/699/zz/end.xyz');
+  const start = Date.now();
+  assert.deepEqual(await of(['~/**/*.xyz']), [], 'nobody searches for long');
+  assert.ok(Date.now() - start < 2000);
+});
+
 test('the check before a start tries both places, so a new link is noticed', async () => {
   const limits = await limitsOf(world.home, { deny_read: ['~/letters', '~/.box-*'] }, {}, inLinks);
   codexThat('() => false'); // so everything that is tried is named

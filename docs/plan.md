@@ -418,7 +418,7 @@ HARNESS is refused, naming the field, when the id is unknown or disabled (H5), t
 
 | type | written by | payload (★ required) | class |
 |---|---|---|---|
-| STARTED | lead | `note` | batched |
+| STARTED | lead | `note`. Accepted, but the contract doesn't ask for it | batched |
 | HARNESS | lead | `harness_id`★ `budget_class`★ `max_iterations` `autonomy` `verify_command` `plan_summary` `supersedes` | urgent, no toast |
 | MILESTONE | lead | `note`★ `checkpoint` | batched |
 | NEEDS_INPUT | lead | `question_id`★ `question`★ `options` `recommendation` | urgent |
@@ -771,7 +771,7 @@ Done on 23 December 2026, after the contract tests had passed, and all of them p
 4. `codex app-server` leads with true mid-turn steering.
 5. Extra writable roots per repo, several accounts, Linux.
 
-Small things that are known and wait for their turn. The first four are in the RUNBOOK, under *Known limits*:
+Small things that are known and wait for their turn. The RUNBOOK has them too, under *Known limits*:
 
 | what | until then |
 |---|---|
@@ -779,7 +779,6 @@ Small things that are known and wait for their turn. The first four are in the R
 | A background program that leaves its lead's folders and loses its parent between two looks of the runner isn't found | it goes on until somebody ends it |
 | When the orchestrator's thread is lost, the tokens of the old and the new one aren't added up | `orch.tokens` holds for each thread |
 | Deleting the state root without `down --all` ends the leads and the orchestrator, but not the watchdog, which makes the folder anew, nor what the leads had left in the background (OFFLINE) | the RUNBOOK says in which order to do it |
-| No live lead has filed STARTED, although the contract asks for it | nothing depends on it; it could go |
 
 ### 11.2 Known risks
 

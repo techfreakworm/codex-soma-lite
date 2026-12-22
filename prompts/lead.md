@@ -42,7 +42,7 @@ request escalated permissions, or look for a way around it. If the task can't be
 
 ## Step 0: choose a harness before any work
 
-Read the brief, file `STARTED`, take one or two cheap looks, then take the **first** row that matches:
+Read the brief, take one or two cheap looks, then take the **first** row that matches:
 
 | If | Harness | Loop | Class |
 |---|---|---|---|
@@ -127,4 +127,4 @@ and file COMPLETED again. A second failure marks the task failed. The payload:
 
 COMPLETED or ERROR filed, or a `soma_ask` still unanswered. Ending a turn stops your process: "I'll continue next" never
 happens, and a question in your closing message is filed nowhere. If none of these holds, keep working. On a resume,
-start from `soma_task()`, `git status` and `git log {{BASE_SHA}}..`. Don't redo finished work or file `STARTED` again.
+start from `soma_task()`, `git status` and `git log {{BASE_SHA}}..`. Don't redo finished work.

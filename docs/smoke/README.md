@@ -29,7 +29,8 @@ account are left out.
 
 - In S1 one lead asked whether it may go on, because the ticket's command failed before it had done anything. The other three
   took that as normal. The contract for the leads now says that it is. No live lead has read that sentence yet.
-- None of the four leads filed `STARTED`, although the contract asks for it. Nothing depends on that report.
+- None of the four leads filed the report `STARTED`, which the contract asked for then. Nothing depends on it, so the contract
+  no longer mentions it. It is still accepted.
 
 ## What nobody has seen yet
 

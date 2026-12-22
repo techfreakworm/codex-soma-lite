@@ -256,6 +256,26 @@ test('clean removes the worktree of a finished task, and its branch when that is
   assert.equal((await s.cli('clean', 'zzz')).code, 1);
 });
 
+test('clean says which files that git ignores go along, and keeps them when the task did not get done', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('three.json', JSON.stringify(['a', 'b'].map((id) => ({ id, title: 'x', repo: 'app', brief: 'x' })))));
+  const trees = {};
+  for (const [id, status] of [['a', 'failed'], ['b', 'done']]) {
+    const tree = trees[id] = await prepare({ repo: s.repo.dir, repoKey: 'app', id, base: 'main', home: s.w.home });
+    recordTree(s.w.home, id, tree);
+    s.set(id, { status, worktree: tree.dir, branch: tree.branch, base_sha: tree.base_sha });
+    fs.writeFileSync(path.join(tree.dir, '.gitignore'), 'cache/\nresults/\n');
+    for (const args of [['add', '.'], ['commit', '-qm', 'chore: ignore results']]) assert.equal((await run('git', ['-C', tree.dir, ...args], { env: s.w.env })).code, 0);
+    for (const name of ['cache/from-setup', 'results/run.csv']) { fs.mkdirSync(path.join(tree.dir, path.dirname(name)), { recursive: true }); fs.writeFileSync(path.join(tree.dir, name), 'x'); }
+    writeJsonAtomic(s.p.lead(id).setupFiles, { files: ['cache/from-setup'], dirs: ['cache'] });
+  }
+  const { code, err } = await s.cli('clean', 'a');
+  assert.deepEqual([code, /ignored by git: results\/\n.*--force/.test(err), /cache/.test(err), fs.existsSync(path.join(trees.a.dir, 'results/run.csv'))], [3, true, false, true], err);
+  await s.ok('clean', 'a', '--force');
+  const said = await s.ok('clean', 'b');
+  assert.deepEqual([/results\//.test(said), /cache/.test(said), fs.existsSync(trees.a.dir), fs.existsSync(trees.b.dir)], [true, false, false, false], said);
+});
+
 test('events and digest read without marking anything as read', async (t) => {
   const s = scene(t);
   await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));

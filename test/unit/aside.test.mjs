@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRepo, world } from '../helpers.mjs';
-import { putAside, putBack, recordSetup } from '../../lib/aside.mjs';
-import { prepare } from '../../lib/worktree.mjs';
+import { ignoredFiles, putAside, putBack, recordSetup } from '../../lib/aside.mjs';
+import { dirtyFiles, prepare } from '../../lib/worktree.mjs';
 
 // A stand-in for `codex sandbox … -- command`, which runs the command without a sandbox and notes what it may write.
 const profiles = path.join(world.dir, 'profiles');
@@ -69,6 +69,24 @@ test('a file that the lead has committed counts, also when git ignores it', asyn
   assert.ok(fs.existsSync(s.at('build/result')));
   await s.back();
   assert.ok(fs.existsSync(s.at('build/other')));
+});
+
+test('what git ignores can be named, without what setup made and what git shows anyway', async () => {
+  const s = await scene();
+  const ignored = async () => (await ignoredFiles(s.tree, { ...s.files, commit: 'refs/heads/' + s.tree.branch, dirty: await dirtyFiles(s.tree, s.sandbox) })).sort();
+  assert.deepEqual(await ignored(), []);
+  s.put('build/deep/er/result');               // a folder is one line, however much is in it
+  s.put('build/other');
+  s.put('node_modules/dep/patched.js');
+  s.put('node_modules/dep/index.js', 'changed since\n');
+  s.put('notes/todo.txt');                     // git shows this one, and not its neighbour
+  s.put('notes/run.log');
+  s.put('na\u0308me.txt');                     // git may write this name in another form
+  s.put('nested/file');                        // git shows a repository in the worktree as one name
+  s.repo.git('init', '--quiet', s.at('nested'));
+  fs.mkdirSync(s.at('logs/empty'), { recursive: true });
+  fs.symlinkSync('/etc', s.at('etc.log'));     // a link is a file, wherever it leads
+  assert.deepEqual(await ignored(), ['build/', 'etc.log', 'node_modules/dep/patched.js', 'notes/run.log']);
 });
 
 test('whoever comes after a crash can put everything back, wherever it happened', async () => {

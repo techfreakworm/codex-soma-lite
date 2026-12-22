@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { BUS, stopReason } from '../lib/agent.mjs';
-import { putBack } from '../lib/aside.mjs';
+import { ignoredFiles, putBack } from '../lib/aside.mjs';
 import { parseBacklog } from '../lib/backlog.mjs';
 import { createControls } from '../lib/bus.mjs';
 import { endLeftovers, plain, run, sweep } from '../lib/codex.mjs';
@@ -35,7 +35,7 @@ const FINISHED = ['done', 'failed', 'killed'];
 const FINISHED_SHOWN = 10;
 const env = process.env;
 const say = (text = '') => process.stdout.write(`${text}\n`);
-const warn = (text) => process.stderr.write(`${text}\n`);
+const warn = (text) => process.stderr.write(`${plain(text)}\n`);
 const oneLine = (text) => plain(text).replace(/\s+/g, ' ').trim();
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
@@ -699,6 +699,9 @@ async function endAlone(home, id, { launch_grace_s: grace }) {
   return true;
 }
 
+/** `a, b, c and 5 more` */
+const some = (names, max = 5) => names.slice(0, max).join(', ') + (names.length > max ? ` and ${names.length - max} more` : '');
+
 async function clean(args) {
   const { ID: id, branch: alsoBranch, force } = read(args, ['ID'], { branch: FLAG, force: FLAG });
   const p = paths(homeOf());
@@ -706,20 +709,23 @@ async function clean(args) {
   if (!row) throw new SomaError('E_UNKNOWN_LEAD', `there is no task "${id}"`);
   if (!FINISHED.includes(row.status)) throw new SomaError('E_BAD_STATE', `${id} is ${row.status}. Only a task that is done, failed or killed can be cleaned up`);
   if (!row.worktree) throw new SomaError('E_BAD_STATE', `${id} has no worktree`);
-  await withLock(p.lead(id).runnerLock, async () => {
+  const along = await withLock(p.lead(id).runnerLock, async () => {
     const tree = readTree(p.home, id);
     const look = async () => {
       const { config } = loadConfig(p.home);
       return { tmp: p.lead(id).tmp, env, limits: await limitsOf(p.home, config, config.repos[row.repo], { env, common: tree.common }) };
     };
     const sandbox = force ? null : await look();
-    const { aside } = p.lead(id);
+    const { aside, setupFiles: record } = p.lead(id);
     if (sandbox) await putBack(tree, { aside, sandbox }); // of a check that was cut short: it is the lead's work as well
-    await discard(tree, { alsoBranch, force, sandbox, ours: row.gate_result?.verify_files ?? [] });
+    const ignored = (dirty) => ignoredFiles(tree, { record, commit: `refs/heads/${tree.branch}`, dirty });
+    // What a task that is done was for has been committed. In another one, the ignored files may be all that there is.
+    const names = await discard(tree, { alsoBranch, force, sandbox, ours: row.gate_result?.verify_files ?? [], ignored, precious: row.status !== 'done' });
     rmSync(aside, { recursive: true, force: true });
     updateFleet(p.home, (fleet) => { Object.assign(getRow(fleet, id), { worktree: null, ...(alsoBranch && { branch: null, base_sha: null }) }); });
+    return names;
   }, { timeoutMs: 2000 });
-  say(`removed the worktree of ${id}. ${alsoBranch ? `Its branch ${row.branch} is gone too` : `Its branch ${row.branch} stays`}`);
+  say(`removed the worktree of ${id}${along.length > 0 ? `, and with it what git ignores: ${some(along)}` : ''}. ${alsoBranch ? `Its branch ${row.branch} is gone too` : `Its branch ${row.branch} stays`}`);
   return 0;
 }
 

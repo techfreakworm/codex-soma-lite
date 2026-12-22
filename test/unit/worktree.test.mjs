@@ -332,6 +332,23 @@ test('a finished worktree is removed, and its branch only when asked and merged'
   assert.equal(second.repo.git('branch', '--format=%(refname:short)').trim(), 'main');
 });
 
+test('what git ignores is named, and kept when it may be all that there is', async () => {
+  const { where } = await setup();
+  const tree = await prepare(where);
+  const asked = [];
+  const ignored = async (dirty) => { asked.push(dirty); return ['results/', 'red \u001b[31m.log']; };
+  fs.writeFileSync(path.join(tree.dir, 'left over'), '');
+  await assert.rejects(discard(tree, { sandbox: SANDBOX, ignored, precious: true }), (e) => {
+    assert.deepEqual([e.code, e.message.split('\n').slice(1, 4)], ['E_UNSAVED', ['  not committed: left over', '  ignored by git: results/', '  ignored by git: red [31m.log']]);
+    return true;
+  });
+  assert.deepEqual(asked, [['left over']], 'what git shows is not named twice');
+  fs.rmSync(path.join(tree.dir, 'left over'));
+  await assert.rejects(discard(tree, { sandbox: SANDBOX, precious: true, ignored: async () => { throw new Error('no such branch'); } }), { code: 'E_UNSAVED', message: /could not look.*no such branch/ });
+  assert.deepEqual(await discard(tree, { sandbox: SANDBOX, ignored }), ['results/', 'red [31m.log'], 'of a task that is done it goes along');
+  assert.ok(!fs.existsSync(tree.dir));
+});
+
 test('with force everything goes, also when nobody can look what there is', async () => {
   const { repo, where } = await setup();
   const tree = await prepare(where);

@@ -136,8 +136,12 @@ codex-soma clean export-csv --branch
 ```
 
 This removes the worktree and the branch. If there are files that aren't committed, or commits that aren't in the base
-branch, it lists them and changes nothing; `--force` deletes them anyway. Without `--branch` the branch stays. Please don't use `git worktree remove`
-for this, because it runs git inside the worktree. A failed or killed task can't be resumed after `clean`.
+branch, it lists them and changes nothing; `--force` deletes them anyway. Files that git ignores, such as builds, go with the
+worktree when the task is done, and `clean` names them. When it failed or was killed they may be all there is, so they are
+listed like the others, except for what `setup` has made.
+
+Without `--branch` the branch stays. Please don't use `git worktree remove` for this, because it runs git inside the
+worktree. A failed or killed task can't be resumed after `clean`.
 
 ## Stopping, sleeping, rebooting
 

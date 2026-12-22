@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { needsTmux, waitFor } from '../helpers.mjs';
+import { needsTmux, sleep, waitFor } from '../helpers.mjs';
 import { change, completed, createFleet, detached, goodTurn, harness, started } from './support.mjs';
 
 const TRAILER = 'Co-Authored-By: Somebody <somebody@example.invalid>';
@@ -229,6 +229,31 @@ for (const [how, end, after] of [
     assert.equal(fleet.events('GATE_FAILED').length, 0);
   });
 }
+
+test('work whose repository is taken out of the settings waits for its checks, takes no slot, and is checked when it is back', needsTmux, async (t) => {
+  const fleet = createFleet(t, { config: { max_leads: 1 }, leads: { a: [[started, harness(), change('a'), { hold: 'end' }, completed()]], b: [goodTurn('b')] } });
+  const { repo, file } = fleet;
+  const settings = JSON.parse(fs.readFileSync(file('codex-soma.json'), 'utf8'));
+  const { app } = settings.repos;
+  const configure = (repos) => { fs.writeFileSync(file('new.json'), JSON.stringify({ ...settings, repos })); fs.renameSync(file('new.json'), file('codex-soma.json')); };
+  configure({ app, other: { ...app } });
+  await fleet.enqueue('a', { id: 'b', repo: 'other' });
+  await fleet.up();
+  await fleet.event('HARNESS', 'a');
+  configure({ other: { ...app } });
+  await sleep(500); // two ticks
+  fleet.codex.release('end');
+  await fleet.until('b', 'done'); // the only slot is free for it
+  assert.equal(fleet.row('a').status, 'completing', 'it is neither checked without limits nor given up');
+  assert.equal(fleet.checks().length, 1, 'only that of b');
+  const status = (await fleet.cli(['status'])).stdout.split('\n').find((line) => line.startsWith('a '));
+  const digest = (await fleet.cli(['digest'])).stdout;
+  assert.match(status, /settings/, status);
+  assert.match(digest, /^## Needs you\n[^#]*\*\*a\*\*[^#]*no longer in the settings/m);
+  configure({ app, other: { ...app } });
+  await fleet.until('a', 'done');
+  assert.equal(repo.git('log', '-1', '--format=%s', 'soma/a'), 'feat: add a');
+});
 
 test('files that the verify command makes are not held against the lead', needsTmux, async (t) => {
   const fleet = createFleet(t, { leads: { a: [[started, harness(), change('a'), completed()], [change('b'), completed()]] } });

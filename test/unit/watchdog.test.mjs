@@ -303,14 +303,15 @@ test('urgent events are shown at once, finished tasks together, and nobody\'s in
   const s = scene(t, []);
   appendEvent(s.home, 'x', { type: 'NEEDS_INPUT', payload: { question_id: 'q', question: 'Which\none?' } });
   appendEvent(s.home, 'x', { type: 'MILESTONE', payload: { note: 'n' } });
+  appendEvent(s.home, 'fleet', { type: 'LEAD_FAILED', payload: { class: 'auth', message: 'Log in.' } });
   for (const lead of ['a', 'b']) appendEvent(s.home, 'fleet', { type: 'WRITEBACK_OK', lead, payload: { ref: `soma/${lead}`, ahead: 2, verify: 'pass' } });
   await s.tick();
-  assert.deepEqual(s.toasts, [{ title: 'codex-soma: x needs an answer', body: 'Which one?' }]);
+  assert.deepEqual(s.toasts, [{ title: 'codex-soma: x needs an answer', body: 'Which one?' }, { title: 'codex-soma: the orchestrator failed', body: 'Log in.' }]);
   await s.tick(9000);
-  assert.equal(s.toasts.length, 1);
+  assert.equal(s.toasts.length, 2);
   await s.tick(1000);
-  assert.deepEqual(s.toasts[1], { title: 'codex-soma: 2 tasks done', body: 'a: soma/a, 2 commits, checks pass · b: soma/b, 2 commits, checks pass' });
-  assert.equal(unread(s.home, 'orch').events.length, 4);
+  assert.deepEqual(s.toasts[2], { title: 'codex-soma: 2 tasks done', body: 'a: soma/a, 2 commits, checks pass · b: soma/b, 2 commits, checks pass' });
+  assert.equal(unread(s.home, 'orch').events.length, 5);
 });
 
 test('an interactive orchestrator is woken for urgent mail, once per piece of news', async (t) => {

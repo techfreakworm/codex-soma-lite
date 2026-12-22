@@ -7,7 +7,10 @@ your checks pass, not when the model says so. What you get is one branch per tas
 A sibling of [claude-soma-lite](https://github.com/techfreakworm/claude-soma-lite), for Codex.
 
 > **Status:** first version. The whole path from backlog to checked branch is tested with the real `codex` binary and a
-> scripted model. It hasn't run with a live model yet.
+> scripted model. With a live model it has run on one day so far: four small tasks on `gpt-6-luna` at low effort, on macOS
+> with Codex 0.174. All four were done, and [docs/smoke/](docs/smoke/README.md) shows how. Nobody has seen yet how it does
+> real work with `gpt-6.3-astra`, the usual model for leads, how it holds up in long threads, or what happens at a real usage
+> limit or login error. Linux is untested, and internet for leads is still locked.
 
 ## How it works
 
@@ -105,5 +108,6 @@ Both need macOS. The fake keeps files closed with the same sandbox that Codex us
 
 - [RUNBOOK.md](RUNBOOK.md): how to operate it
 - [examples/](examples/): settings, a backlog and a task file
+- [docs/smoke/](docs/smoke/README.md): the runs with a live model, what they showed and what they cost
 - [docs/plan.md](docs/plan.md): design, protocols and open points
 - [docs/research/codex-cli-0.174.md](docs/research/codex-cli-0.174.md): what Codex CLI 0.174 really does, measured

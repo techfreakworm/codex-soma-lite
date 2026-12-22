@@ -171,7 +171,7 @@ flowchart TB
 | `worktrees/<repo>/<id>/` | git, setup, the lead | everyone |
 | `logs/<name>.log`, `logs/<id>.setup.log`, `digests/` | tmux pipe, runner, watchdog | operator |
 
-**Config defaults** (`codex-soma.json`; all limits and times are GUESSes to calibrate after the smoke run):
+**Config defaults** (`codex-soma.json`; all limits and times are GUESSes, and the live runs were too small to set them by):
 
 ```json
 {
@@ -199,7 +199,7 @@ flowchart TB
 
 Every wait is a key, and fractions are accepted, so tests can shrink them. A repo entry may also override `model` and `effort`.
 
-For scale: a trivial 5-step live prompt made 8 model requests and scored about 39k tokens on our formula.
+For scale: the four small tasks of the live runs (§10) took 7 to 13 model requests each and 25k to 42k tokens on our formula.
 
 ---
 
@@ -207,7 +207,7 @@ For scale: a trivial 5-step live prompt made 8 model requests and scored about 3
 
 ### 4.1 Launch line
 
-Start and resume use the same flags. This set ran OFFLINE for both, with our bus and gpt-6-luna: signed commit on the lead's own branch, forbidden writes denied, the soma tools offered in the first request, prompts starting with `-` delivered intact. With the real login and backend it is **UNVERIFIED** (U1).
+Start and resume use the same flags. This set ran OFFLINE for both, with our bus and gpt-6-luna: signed commit on the lead's own branch, forbidden writes denied, the soma tools offered in the first request, prompts starting with `-` delivered intact. With the real login and backend it has started four leads and an orchestrator, and resumed three of them (LIVE, U1).
 
 ```sh
 codex exec [resume <thread_id>] --json --ignore-user-config --ignore-rules \
@@ -455,7 +455,7 @@ HARNESS is refused, naming the field, when the id is unknown or disabled (H5), t
 | 5 | orchestrator | woken by the event, calls `soma_answer` |
 | 6 | runner | claims the answer, resumes with `ANSWER to question <question_id>: …`, row → `running` |
 
-If the lead keeps polling instead of ending its turn, the meter bounds the cost. Whether models follow the instruction is **UNVERIFIED** (U5).
+If the lead keeps polling instead of ending its turn, the meter bounds the cost. In the one live case so far, step 3b went as planned: the lead ended its turn, and the answer started it again (LIVE, U5).
 
 **Delivery.** `claim` marks messages with the turn that takes them; `confirm` runs when that turn completes; a turn that dies returns its claims to pending. A message can arrive twice, never zero times, and carries an id so the lead can ignore a repeat. A veto or correction reaches a working lead only with its next bus reply.
 
@@ -564,7 +564,7 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 | sign with the operator's key | OFFLINE |
 | ask for more rights: `approval_policy="never"` and no rules are loaded | OFFLINE |
 | start sub-agents, or use the operator's MCP servers | OFFLINE |
-| use ChatGPT connectors | gone from the rendered prompt on the real login; in a real exec run **UNVERIFIED** (U1) |
+| use ChatGPT connectors | LIVE (U1): every agent of the live runs was offered codex's own `exec` and `wait` and the soma tools, and no other group |
 
 **What a permission profile of codex 0.174 can enforce** (OFFLINE, in real `codex exec` turns, start and resume; contract tests K12 to K17)
 
@@ -598,12 +598,12 @@ It never ends an app bundle, tmux, screen, zellij, another user's process or any
 | A secret that is not in `deny_read` can be read, and whatever a lead reads goes to the model provider | the list only has places that are known, and README and RUNBOOK say so. It can be extended, and `home: "closed"` needs no list. No credentials in the lead's env |
 | With internet on, a page or a package can try to steer the lead | the lead is then always closed, hosts are named and can only be fetched from, web search is a separate switch, and nothing is pushed or merged |
 | With internet or web search on, a lead could try to get a stored login from the macOS keychain and give it away | **open**: both are refused until that is measured |
-| All leads write one object store. One that means harm could delete what git hasn't packed yet, usually the latest commits | packed history is locked, and git packs by itself from time to time. A clone per lead would remove the rest |
+| All leads write one object store. One that means harm could delete what git hasn't packed yet, usually the latest commits | packed history is locked, and git packs by itself from time to time. A clone per lead would remove the rest, and is first on the list for later (§11.1) |
 | A lead changes where git finds a repository's settings, and git, codex or we run its programs outside the sandbox | closed: it can't write those files (contract tests K2, K15), our commands use recorded folders, `status` runs inside the sandbox, and the files are put back after every turn (`escape.test.mjs`) |
 | The operator runs git or an editor inside a lead's worktree | the RUNBOOK says not to, and `codex-soma clean` replaces `git worktree remove` |
 | Moving another lead's branch | closed by D2, no rename needed; contract test K2 keeps it closed |
 | `verify` runs code the lead may have changed, and with source `lead` the lead chose the command | sandboxed, no network; the digest labels the source |
-| H4 and H6 are judged only by the lead itself | digest says so; an independent reviewer pass is first on the P1 list |
+| H4 and H6 are judged only by the lead itself | digest says so; an independent reviewer pass is on the list for later (§11.1) |
 | `setup` runs outside the sandbox | operator-written, config file only, before the lead has touched the worktree |
 | Backlog text and repo files are untrusted input to a model | sandbox; briefs are quoted as data in the prompt |
 | The operator's global `AGENTS.md` still reaches leads | doctor reports it |
@@ -747,19 +747,17 @@ What they assert:
 
 ---
 
-## 10. Live smoke plan
+## 10. Live smoke runs
 
-All runs use gpt-6-luna at low effort in a throwaway repository. Evidence goes to `docs/smoke/`. The contract tests must pass first.
+Done on 23 December 2026, after the contract tests had passed, and all of them passed. They used gpt-6-luna at low effort in throwaway repositories. [smoke/](smoke/README.md) has a page for each run, with what it cost and what it brought up.
 
 | step | what | passes when |
 |---|---|---|
 | S0 | one lead, one commit, one `soma_report`, through the real runner | the thread starts with the real login; the commit is signed; `usage.json` matches the rollout; a grep of the rollout finds no connector tools; `~/.codex/config.toml` keeps its hash |
-| S1 | `enqueue --markdown` with 2 items, `up`, `orch "answer from the backlog's notes section"` | two leads overlap in time |
-| S2 | item 2 must ask a question whose answer is in the notes | NEEDS_INPUT, `soma_answer`, the lead resumes and uses the answer |
-| S3 | both finish | gate passed twice, two WRITEBACK_OK, FLEET_DRAINED, digest written |
-| S4 (optional) | SIGKILL one runner mid-turn | LEAD_DEAD, cooldown, REVIVED on the same thread, no orphan process |
-
-Stop after S0 if anything in it fails.
+| S1 | `enqueue --markdown` with 2 items, `orch "Answer from the notes in …"`, `up` | two leads overlap in time |
+| S2, in the same run | item 2 must ask a question whose answer is in the notes | NEEDS_INPUT, `soma_answer`, the lead resumes and uses the answer |
+| S3, in the same run | both finish | gate passed twice, two WRITEBACK_OK, FLEET_DRAINED, digest written |
+| S4 | SIGKILL one runner mid-turn | LEAD_DEAD, cooldown, REVIVED on the same thread, no orphan process |
 
 ---
 
@@ -767,10 +765,21 @@ Stop after S0 if anything in it fails.
 
 ### 11.1 Later, in this order
 
-1. An independent reviewer pass: a second, read-only `codex exec` that judges the diff against the brief, for H4 and H6. Until then those harnesses are graded only by the lead.
-2. GitHub and Jira comments, draft PRs, fetch before branching; then H5.
-3. `codex app-server` leads with true mid-turn steering.
-4. A clone per lead, extra writable roots per repo, several accounts, Linux.
+1. A clone per lead. Today all of them write one object store, where one gone wrong could delete what git hasn't packed yet (§7).
+2. An independent reviewer pass: a second, read-only `codex exec` that judges the diff against the brief, for H4 and H6. Until then those harnesses are graded only by the lead.
+3. GitHub and Jira comments, draft PRs, fetch before branching; then H5.
+4. `codex app-server` leads with true mid-turn steering.
+5. Extra writable roots per repo, several accounts, Linux.
+
+Small things that are known and wait for their turn. The first four are in the RUNBOOK, under *Known limits*:
+
+| what | until then |
+|---|---|
+| While the settings are damaged, a lead that finishes can't be checked and fails after three tries, about 3 minutes. One that needs a new runner is given up after its fourth death, about 20 minutes. Both could wait instead | the operator is notified; after the repair, `resume` continues them (OFFLINE) |
+| A background program that leaves its lead's folders and loses its parent between two looks of the runner isn't found | it goes on until somebody ends it |
+| When the orchestrator's thread is lost, the tokens of the old and the new one aren't added up | `orch.tokens` holds for each thread |
+| Deleting the state root without `down --all` ends the leads and the orchestrator, but not the watchdog, which makes the folder anew, nor what the leads had left in the background (OFFLINE) | the RUNBOOK says in which order to do it |
+| No live lead has filed STARTED, although the contract asks for it | nothing depends on it; it could go |
 
 ### 11.2 Known risks
 
@@ -778,23 +787,23 @@ Stop after S0 if anything in it fails.
 |---|---|
 | Base branches are local refs; P0 never fetches | the operator updates them; RUNBOOK says so |
 | `down` leaves leads running but unwatched | the runner's own budget breaker still applies; RUNBOOK says so |
-| Budget numbers are guesses | start with `max_leads: 2`; recalibrate from `usage.json` after the smoke run |
+| Budget numbers are guesses | start with `max_leads: 2`; set them by the `usage.json` of real tasks. The live runs were too small for that |
 | No mid-turn channel to a silent lead | a lead that calls no tool hears nothing until its turn ends |
 | Tools that write caches in the home folder (npm, cargo, gradle) fail in the sandbox | do that work in `setup` |
 | The fix round may start with our own verify leftovers | the gate records files its verify run created and ignores them |
 | One Codex account | one usage limit stops every lead at once; that is what the limits phase is for |
 | Codex offers its update in the operator's own TUI | an update changes the binary under the fleet; doctor warns, contract tests re-check |
 
-### 11.3 UNVERIFIED: what nobody has seen yet
+### 11.3 What only real use can show
 
-| # | point | proven by |
+| # | point | state |
 |---|---|---|
-| U1 | the full launch line with the real login, including `--ignore-user-config` and connectors off | S0 |
-| U2 | what a real usage-limit failure prints, and whether the real backend sends the limit numbers with it | first real occurrence; until then the 30 min fallback |
-| U3 | wording of a real login failure | first real occurrence; unknown text is treated as `transient`, then `failed` |
-| U4 | developer instructions survive automatic compaction in a long thread | a long lead run |
-| U5 | leads end their turn on `NO_ANSWER_YET` instead of polling | S2 |
-| U6 | cost and behaviour of gpt-6.3-astra at high | first real task; watch `usage.json` |
-| U7 | two leads in parallel on one account | S1 |
-| U8 | `init --register` against a real `config.toml` | operator opt-in; proven only in a scratch home |
-| U9 | whether a lead can read a stored login from the macOS keychain | a test on a real keychain; until then internet and web search are refused |
+| U1 | the full launch line with the real login, including `--ignore-user-config` and connectors off | **LIVE**, 23 December 2026, in S0, S1 and S4 |
+| U2 | what a real usage-limit failure prints, and whether the real backend sends the limit numbers with it | **UNVERIFIED** until the first real occurrence; until then the 30 min fallback |
+| U3 | wording of a real login failure | **UNVERIFIED** until the first real occurrence; unknown text is treated as `transient`, then `failed` |
+| U4 | developer instructions survive automatic compaction in a long thread | **UNVERIFIED**; a long lead run will show it |
+| U5 | leads end their turn on `NO_ANSWER_YET` instead of polling | **LIVE**, 23 December 2026, in S1: once, on gpt-6-luna |
+| U6 | cost and behaviour of gpt-6.3-astra at high | **UNVERIFIED**; the first real task will show it, in `usage.json` |
+| U7 | two leads in parallel on one account | **LIVE**, 23 December 2026, in S1: for 19 s |
+| U8 | `init --register` against a real `config.toml` | **UNVERIFIED**, only tried in a scratch home; the operator decides |
+| U9 | whether a lead can read a stored login from the macOS keychain | **UNVERIFIED**; needs a test on a real keychain. Until then internet and web search are refused |

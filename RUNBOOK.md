@@ -301,11 +301,12 @@ refused, also by `codex-soma doctor`. It isn't proven yet that a lead can't get 
 GitHub login for example, and with a way out it could give them away. Everything else is ready:
 
 ```json
-"app": { "path": "/Users/me/app", "internet": true, "hosts": ["registry.npmjs.org", "files.pythonhosted.org"] }
+"app": { "path": "/Users/me/app", "internet": true, "hosts": ["docs.python.org"] }
 ```
 
 - Hosts have to be named; there is no way to allow all of them. A lead can fetch from them, but not upload. The addresses it
-  asks for can still carry something out, and whoever runs the host sees them. So name only hosts that you trust.
+  asks for can still carry something out, and whoever runs the host sees them. So name only hosts that you trust. `doctor`
+  warns about well-known ones where anybody can publish, such as `github.com` or `registry.npmjs.org`.
 - Programs on your Mac stay out of reach, also when a listed name points at it. A listed name that points at another device
   in your local network has not been tested, so don't rely on that.
 - This was tried on the real internet once: npm and PyPI answered, and a host that wasn't listed was refused.
@@ -334,6 +335,23 @@ If everything passes, the fleet should work with that version. If not, the names
 
 A version that keeps its token numbers somewhere else can't run up a bill unseen: its leads are stopped and shown as `parked`,
 because their spending can't be measured.
+
+## Known limits
+
+- **Commits that aren't packed yet.** All leads write into the git folder of your repository. What git has packed is locked,
+  but a lead gone wrong could delete newer objects, usually the latest commits. `git gc` before a run packs them, and what you
+  have pushed is safe anyway. A clone for each lead is planned.
+- **Settings that stay damaged.** Leads that are at work go on, and you get a notification. But a lead that finishes in that time
+  can't be checked and fails after about three minutes, and one that needs a new runner fails after about twenty. Repair
+  `codex-soma.json`, then `codex-soma resume ID`.
+- **Programs that move away.** When a lead ends, so does what it has left running in the background. A program isn't found if it
+  leaves the lead's folders and loses its parent within the five seconds between two looks.
+- **The orchestrator's budget** counts one conversation. If Codex loses that, the orchestrator goes on in a new one, and the
+  count starts again from zero.
+- **Deleting `~/.codex-soma` while the fleet runs.** The leads and the orchestrator end, but the watchdog goes on and makes the
+  folder anew. Programs that a lead had left in the background go on too, and nobody can find them any more. So run
+  `codex-soma down --all` first. When it has already happened, the same command still ends the watchdog, and `git worktree
+  prune` in your repository removes the entries of the deleted worktrees.
 
 ## Where things are
 

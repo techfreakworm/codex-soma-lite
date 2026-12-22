@@ -67,6 +67,7 @@ codex-soma status
 ```
 
 `codex-soma help` lists all commands. [RUNBOOK.md](RUNBOOK.md) covers daily use and what to do when something goes wrong.
+[examples/](examples/) has settings, a backlog and a task file to copy from.
 
 ## What a lead may do
 
@@ -78,8 +79,8 @@ Its shell commands run in Codex's own sandbox:
   files of other projects and more. You can add to that list. Before a lead starts, the runner tries whether these files
   really can't be opened.
 - It **can read** your other files, and what it reads goes to the model provider.
-- It has no network. You can switch the internet on for a repository, for all hosts or only for those you name. Programs
-  on your own machine stay out of reach.
+- It has no network. Internet for a repository is prepared but still locked: it isn't proven yet that a lead with internet
+  can't get at passwords in the macOS keychain. The RUNBOOK says what it will look like.
 - It can't push. Its commits are signed with your key only after your checks have passed.
 - Your `setup` command runs outside the sandbox, before the lead's first turn. Only you can set it.
 
@@ -95,5 +96,6 @@ npm run test:contract    # the same fleet on the real codex, with a scripted mod
 ## More
 
 - [RUNBOOK.md](RUNBOOK.md): how to operate it
+- [examples/](examples/): settings, a backlog and a task file
 - [docs/plan.md](docs/plan.md): design, protocols and open points
 - [docs/research/codex-cli-0.174.md](docs/research/codex-cli-0.174.md): what Codex CLI 0.174 really does, measured

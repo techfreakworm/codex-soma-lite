@@ -193,7 +193,7 @@ flowchart TB
 }
 ```
 
-`deny_read` adds to a built-in list (`lib/config.mjs`); `false` switches the list off, which is an error while any repository has internet or web search on. `hosts` narrows `internet` down; without it any public host will do.
+`deny_read` adds to a built-in list (`lib/config.mjs`); `false` switches the list off, which is an error while any repository has internet or web search on. Per repository, `home` is "keys" or "closed" and `read` adds paths for a closed lead (§7). `internet` needs `hosts`, and is refused as a whole for now: `INTERNET_BLOCKED` in `lib/config.mjs` is the single switch.
 
 Every wait is a key, and fractions are accepted, so tests can shrink them. A repo entry may also override `model` and `effort`.
 
@@ -231,8 +231,8 @@ codex exec [resume <thread_id>] --json --ignore-user-config --ignore-rules \
 | `<gitdir>`, `<common>` | asked from git once, right after `git worktree add`, and recorded in `tree.json`; git renames duplicates, so the path is never built. Never asked from the worktree again: a forged answer would also widen the sandbox of the next turn |
 | writable in `<gitdir>` | `index`, `index.lock`, `HEAD.lock`, `logs/HEAD`, `COMMIT_EDITMSG`, `ORIG_HEAD(.lock)`, `AUTO_MERGE(.lock)`, `MERGE_MSG`, `CHERRY_PICK_HEAD(.lock)`, `REVERT_HEAD(.lock)`. Not `HEAD`, so a lead can't leave its branch; not `commondir`, `gitdir`, `config.worktree` or anything new. `git commit <file>` and rebase need more and fail (OFFLINE) |
 | git settings for the lead's shell | `gc.auto=0`, `maintenance.auto=false`, `core.fsmonitor=false`: a lead must not tidy up the operator's repository. `commit.gpgsign=false`, `tag.gpgsign=false`: it can't read the key (§4.5) |
-| permission profile | it replaces `sandbox_mode` and the writable roots, and has to be passed on every resume. Codex ignores a misspelled or unknown key in it without a word. So before a lead starts, the runner opens every denied path that exists, and a marker file that always does, inside `codex sandbox` with the same list; if one opens, the lead does not start (OFFLINE) |
-| internet | `network={enabled=true,domains={"<host>"="allow",…}}` with `--enable network_proxy`; `"*"` is any public host. Without the proxy codex ignores the list and lets everything out, local sockets included (OFFLINE). Local addresses stay closed. Our own checks never have a network |
+| permission profile | it replaces `sandbox_mode` and the writable roots, and has to be passed on every resume. What is in it: §7 |
+| internet | `network={enabled=true,mode="limited",domains={"<host>"="allow",…}}`, always with `--enable network_proxy`. Without the proxy codex ignores the list and lets everything out, local sockets included (OFFLINE). `leadArgv` and `orchArgv` refuse to build anything else |
 | the soma tools | without `direct_only_tool_namespaces` the model only learns that a server exists and has to look its tools up; the other two settings remove a question tool that nobody answers and a sleep tool (OFFLINE) |
 | ref format | refuse unless `rev-parse --show-ref-format` says `files`; the roots above do not fit reftable |
 | `-c` syntax | dotted keys must not contain quoted segments; pass inline tables instead (OFFLINE) |
@@ -524,7 +524,7 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 
 | a lead can | evidence |
 |---|---|
-| read the operator's files, except what `deny_read` closes | OFFLINE |
+| read the operator's files, except what `deny_read` closes. A closed lead: only its own files, its repository, git's settings, the tools on the `PATH`, and what `read` adds | OFFLINE |
 | write its worktree, its git metadata, its own branch and its private `TMPDIR` | OFFLINE |
 | add objects to the repo's shared object store | OFFLINE |
 | run any installed program offline, and call the bus | OFFLINE |
@@ -536,20 +536,42 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 | change `.git/config`, `.git/hooks`, the files that say where git looks, or `.codex/` in the worktree | OFFLINE |
 | leave its branch, or rebase | OFFLINE |
 | read keys, logins, browser data and the `.env` files of other projects (`deny_read`) | OFFLINE, and tried again before every lead |
-| reach the network, unless its repository has `internet` on, and then only the listed hosts and nothing on this machine | OFFLINE |
+| reach the network. With `internet` on, which is refused for now: only fetch from the listed hosts, and nothing on this machine | OFFLINE |
 | push, or talk to the fleet's tmux server | OFFLINE |
 | sign with the operator's key | OFFLINE |
 | ask for more rights: `approval_policy="never"` and no rules are loaded | OFFLINE |
 | start sub-agents, or use the operator's MCP servers | OFFLINE |
 | use ChatGPT connectors | gone from the rendered prompt on the real login; in a real exec run **UNVERIFIED** (U1) |
 
+**What a permission profile of codex 0.174 can enforce** (OFFLINE, in real `codex exec` turns, start and resume; contract tests K12 to K17)
+
+| question | answer |
+|---|---|
+| Does a profile work for `exec` and `exec resume`? | yes, with `default_permissions`. It replaces `sandbox_mode` and the writable roots; codex doesn't remember it, so every resume needs it |
+| Can reading be denied? | yes: folders, files, links to them, patterns, and paths that don't exist yet. The more specific path wins; a pattern beats every exception |
+| Can one start from nothing? | yes, from `:minimal` instead of a profile that codex has ready |
+| Can single files be locked inside a writable folder? | yes, against writing, replacing, moving and linking, also before they exist |
+| Is the list of hosts kept? | only with the feature `network_proxy`. In the limited mode a host can be asked but nothing can be sent to it; other hosts, local addresses, sockets, DNS, UDP and raw TCP are closed |
+| Does codex say when a key is misspelled? | **no**, not even with `--strict-config` |
+
+**The rules that follow from it** (`lib/sandbox.mjs`)
+
+1. Every lead and the orchestrator run with a profile on every turn. `deny_read` applies to all of them. What git needs for its settings, included files too, stays readable, because git ends when it can't open one.
+2. There are two read modes, built by one pure function. *keys*, the usual one: everything but `deny_read`. *closed*: `:minimal`, the worktree, the repository's git folder, git's settings, the tools on the `PATH`, `read`, and still nothing that is denied. Internet always means closed.
+3. For `<x>/bin` on the `PATH`, `<x>` is opened, but in the home only if it is a toolchain, with `lib`, `libexec` or `include` next to `bin`. Other tools keep logins next to their programs, so only `bin` is opened there.
+4. A network exists only with the proxy, the limited mode and named hosts. No command line can be built without them.
+5. Because codex says nothing about a rule it ignores, the effect is tried: before each lead starts, inside `codex sandbox` with the same limits, the denied paths, a marker file that always exists, and for a closed lead a file that no rule mentions. If one of them opens, the lead does not start. `doctor` does the same.
+6. Our own checks run with the lead's limits and never with a network.
+
+**Leftover processes.** After a crash, and when a lead leaves, programs without a parent that work in its worktree are ended. Never an app bundle, never tmux, never anything above ourselves, and only what was started while that runner lived. The lead's log names pid, program and folder of each.
+
 **Residual risks**
 
 | risk | handling |
 |---|---|
 | A secret that is not in `deny_read` can be read, and whatever a lead reads goes to the model provider | the list covers the usual places and can be extended; no credentials in the lead's env |
-| With internet on, a page or a package can try to steer the lead | keys can't be read, hosts can be limited, web search is a separate switch, and nothing is pushed or merged |
-| With internet on, a lead could try to get a stored login from the macOS keychain | **open**: being measured (the test author) |
+| With internet on, a page or a package can try to steer the lead | the lead is then always closed, hosts are named and can only be fetched from, web search is a separate switch, and nothing is pushed or merged |
+| With internet on, a lead could try to get a stored login from the macOS keychain | **open**: internet is refused until that is measured |
 | All leads write one object store | accepted. It holds data only; a clone per lead would remove it |
 | A lead changes where git finds a repository's settings, and git, codex or we run its programs outside the sandbox | closed: it can't write those files (contract tests K2, K15), our commands use recorded folders, `status` runs inside the sandbox, and the files are put back after every turn (`escape.test.mjs`) |
 | The operator runs git or an editor inside a lead's worktree | the RUNBOOK says not to, and `codex-soma clean` replaces `git worktree remove` |
@@ -602,9 +624,9 @@ Facts = { head, ahead, dirty: string[], signed, trailers: string[] }
 
 | module | exports | errors and rules |
 |---|---|---|
-| codex | `tomlString(s)`, `tomlValue(v)`, `isThreadId(id)`, `leadArgv({threadId, prompt, model, effort, roots, denied, hosts, webSearch, tmp, instructions, bus: {node, script, env}})`, `permissions(base, {writable, denied, hosts})`, `orchArgv(…)`, `leadEnv(env, {tmp})`, `plain(text)`, `parseEvent(line)`, `renderEvent(event)`, `classifyFailure({exitCode, signal, failedMessage, stderr, sawThread, rate, now, fallbackMs}) → {class, message, until?}` or null, `run(file, args, {cwd, env, timeoutMs, group, logFd}) → {code, signal, stdout, stderr, timedOut}`, `runCodex({argv, env, cwd, turnsFile, stderrFile, onEvent, graceMs, deps}) → {pid, done, stop(reason)}`, `descendants(pid, deps)`, `orphansIn(dir, {since, until}, deps)`, `sweep(recorded, deps)`, `endLeftovers({known, dir, since, until}, deps)` | `E_THREAD_ID` for a stored id that is not a UUID. `tomlString` is `JSON.stringify` plus escapes for DEL and lone surrogates. `run` never rejects; `code` is null when the command did not end by itself. `stop()` follows 4.4. No bypass flag can be produced |
-| sandbox | `limitsOf(home, config, repo) → {denied, hosts, webSearch}`, `runSandboxed(argv, {dir, tmp, env, limits, more, timeoutMs})`, `stillReadable(limits, {dir, tmp, env}) → paths` | `E_SANDBOX` when the sandbox didn't come to an end of its own. Never a network |
-| worktree | `prepare({repo, repoKey, id, base, home, begun, onBegin}) → Tree`, `recordTree(home, id, tree)`, `readTree(home, id)`, `restoreGitFolder(tree) → names`, `writableRoots(tree)`, `dirtyFiles(tree, {tmp, env, limits} or {untouched: true})`, `runSetup({tree, command, log, timeoutMs, env}) → {ok}` or `{ok:false, reason, files, exit_code}`, `branchFacts(tree, {tmp, env, limits}) → Facts`, `signCommits(tree, head) → head`, `discard(tree, {alsoBranch, force})` | `Tree = {dir, branch, base, base_sha, gitdir, common, files}`. `E_NOT_A_REPO`, `E_BRANCH_EXISTS`, `E_REF_FORMAT`, `E_BASE_MISSING`, `E_DIR_EXISTS`, `E_GIT`, `E_TREE`, `E_BRANCH_FORGED`, `E_NOT_MERGED`, `E_SIGN`. Under a per-repo lock; no fetch in P0. After a lead has worked, nothing here asks the worktree where git's folders are, and git looks at its files only inside the sandbox. `Facts` also has `on_branch`, `plain`, `wants_signature` and `sign_error` |
+| codex | `tomlString(s)`, `tomlValue(v)`, `isThreadId(id)`, `leadArgv({threadId, prompt, model, effort, profile, webSearch, tmp, instructions, bus: {node, script, env}})`, `orchArgv(…)`, `leadEnv(env, {tmp})`, `plain(text)`, `parseEvent(line)`, `renderEvent(event)`, `classifyFailure({exitCode, signal, failedMessage, stderr, sawThread, rate, now, fallbackMs}) → {class, message, until?}` or null, `run(file, args, {cwd, env, timeoutMs, group, logFd}) → {code, signal, stdout, stderr, timedOut}`, `runCodex({argv, env, cwd, turnsFile, stderrFile, onEvent, graceMs, deps}) → {pid, done, stop(reason)}`, `descendants(pid, deps)`, `orphansIn(dir, {since, until}, deps)`, `sweep(recorded, deps)`, `endLeftovers({known, dir, since, until}, deps) → [{pid, program, cwd}]` | `E_THREAD_ID` for a stored id that is not a UUID. `tomlString` is `JSON.stringify` plus escapes for DEL and lone surrogates. `run` never rejects; `code` is null when the command did not end by itself. `stop()` follows 4.4. No bypass flag can be produced |
+| sandbox | `limitsOf(home, config, repo, {env, common}) → Limits`, `profileOf(limits, {writable, locked, readOnly})` (pure), `toolFolders(PATH, home)`, `runSandboxed(argv, {dir, tmp, env, limits, more, timeoutMs})`, `stillReadable(limits, {dir, tmp, env}) → paths` | `Limits = {closed, denied, git, readable, hosts, webSearch, unmentioned}`. `E_SANDBOX` when the sandbox didn't come to an end of its own, `E_PROFILE` for a network that is not allowed |
+| worktree | `prepare({repo, repoKey, id, base, home, begun, onBegin}) → Tree`, `recordTree(home, id, tree)`, `readTree(home, id)`, `restoreGitFolder(tree) → names`, `writableRoots(tree)`, `lockedFiles(tree)`, `dirtyFiles(tree, {tmp, env, limits} or {untouched: true})`, `runSetup({tree, command, log, timeoutMs, env}) → {ok}` or `{ok:false, reason, files, exit_code}`, `branchFacts(tree, {tmp, env, limits}) → Facts`, `signCommits(tree, head) → head`, `discard(tree, {alsoBranch, force})` | `Tree = {dir, branch, base, base_sha, gitdir, common, files}`. `E_NOT_A_REPO`, `E_BRANCH_EXISTS`, `E_REF_FORMAT`, `E_BASE_MISSING`, `E_DIR_EXISTS`, `E_GIT`, `E_TREE`, `E_BRANCH_FORGED`, `E_NOT_MERGED`, `E_SIGN`. Under a per-repo lock; no fetch in P0. After a lead has worked, nothing here asks the worktree where git's folders are, and git looks at its files only inside the sandbox. `Facts` also has `on_branch`, `plain`, `wants_signature` and `sign_error` |
 | verify | `resolveVerify(row) → {command, source}`, `runVerify({dir, command, tmp, timeoutMs, env, deps}) → {status, exit_code, secs, tail}`, `judgeGate({branch, facts, verify, config, ignore}) → {pass, reasons}` (pure), `isAbout(row, gate)`, `runGate({home, id, env, deps})` (the worker) | status is `pass`, `fail`, `timeout` or `none`. All reasons together fit into one mailbox message |
 | tmux | `serviceEnv(env, {home, socket})`, `createTmux({socket or socketPath, run}) → {list(), kill(name), newSession({name, cwd, env, argv, log}), sendLine(pane, text), paneTty(pane), screen(pane), capture(name, lines), attachArgv(name)}` | never the default socket. `list()` returns `null` when unreadable, which is not "empty". Exact `=name` targets; text and Enter are separate calls; read everything back |
 | agent | `BUS`, `agentDeps`, `createOnce(file, value)`, `stopReason(file)`, `Agent`, `alone(make, {files, deps})` | what the two runners share: one codex thread, run turn by turn, watched, metered and stopped |

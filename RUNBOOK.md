@@ -52,7 +52,7 @@ Finished items (`- [x]`) are skipped. A JSON file can say more. This task builds
    "verify_hint": "npm test", "base_branch": "soma/export-csv" }]
 ```
 
-Queue it with `codex-soma enqueue --file tasks.json`.
+Queue it with `codex-soma enqueue --file tasks.json`. There are more examples in [examples/](examples/).
 
 Tasks that touch the same code belong in one task. Leads don't see each other's branches, so you would have to merge two
 that conflict.
@@ -185,15 +185,22 @@ No new lead starts while 95 % of the account's five-hour or weekly limit is used
 
 ### Internet
 
-Leads have no network. If a repository needs it, switch it on there, best only for the hosts it needs:
+Leads have no network, and for now that can't be changed: `"internet": true` is refused, also by `codex-soma doctor`. It
+isn't proven yet that a lead with internet can't get at passwords in the macOS keychain, a stored GitHub login for
+example. Everything else is ready:
 
 ```json
-"app": { "path": "/Users/me/app", "internet": true, "hosts": ["registry.npmjs.org", "*.python.org"] }
+"app": { "path": "/Users/me/app", "internet": true, "hosts": ["registry.npmjs.org", "files.pythonhosted.org"] }
 ```
 
-Without `hosts`, every public host will do. Programs on your own machine and in your local network stay out of reach
-either way. `"web_search": true` is a switch of its own. A `setup` command is often enough: it runs outside the sandbox
-and has your network.
+- Hosts have to be named; there is no way to allow all of them. A lead can fetch from them, but not send anything.
+  Programs on your machine and in your local network stay out of reach.
+- With internet a lead can read only its own files, its repository, git's settings and the tools on your `PATH`. What else
+  it needs goes into `"read": ["~/data/models"]`. You can choose the same for a repository without internet:
+  `"home": "closed"`.
+- `"web_search": true` is a switch of its own.
+
+Until then, and often anyway, a `setup` command is enough: it runs outside the sandbox and has your network.
 
 A page or a package can contain instructions for the model. That is why keys and logins can't be read, and why
 `deny_read` can't be switched off while a repository has internet or web search on.
@@ -201,7 +208,7 @@ A page or a package can contain instructions for the model. That is why keys and
 ### What leads can't read
 
 There is a built-in list: ssh, gpg and cloud keys, `~/.config` (except git's settings), `~/.npmrc`, `~/.netrc`, the logins
-of Codex and Claude, keychains, browser data, and the `.env` files of other projects. Add your own, as paths or patterns:
+of Codex and Claude, keychains, browser data, shell histories, and the `.env` files of other projects. Add your own, as paths or patterns:
 
 ```json
 "deny_read": ["~/work/contracts", "~/**/*.pem"]

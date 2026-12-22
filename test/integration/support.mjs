@@ -135,8 +135,11 @@ export function createFleet(t, { leads = {}, script = {}, config = {}, repo: rep
       return stdout.split('\n').filter((line) => line.endsWith(' 0')).map((line) => line.split(' ')[0]).sort();
     },
 
-    /** Processes of this fleet whose command line matches, the commands of a lead included if they are ours or node's. */
-    processes: (pattern) => processesOf(world.dir).filter(({ command }) => pattern.test(command)),
+    /**
+     * Processes of this fleet whose command line matches, the commands of a lead included if they are ours or node's.
+     * Not the tmux server: its command line is that of the first session it was asked to start.
+     */
+    processes: (pattern) => processesOf(world.dir).filter(({ command }) => pattern.test(command) && !/^\S*tmux /.test(command)),
 
     /** Everything worth knowing when a test gets stuck. */
     describe() {

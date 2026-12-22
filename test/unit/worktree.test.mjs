@@ -245,9 +245,10 @@ test('a lead can go on committing when git has packed the refs of the repository
   const { repo, id, where } = await setup();
   const tree = await prepare(where);
   const folder = path.join(tree.common, 'refs/heads/soma'); // a lead may write files in there, but not make the folder
-  restoreGitFolder(tree);
   repo.git('pack-refs', '--all');
-  assert.ok(!fs.existsSync(path.join(folder, id)) && fs.existsSync(folder), 'git removes a folder that has become empty');
+  assert.ok(!fs.existsSync(path.join(folder, id)) && fs.existsSync(folder), 'git removes a folder that has become empty, and the first turn may be a long one');
+  fs.rmSync(folder, { recursive: true });
+  assert.deepEqual([restoreGitFolder(tree), fs.existsSync(folder)], [[], true], 'should it be gone all the same, the next turn has it again');
   assert.equal(repo.git('for-each-ref', '--format=%(refname:short)', 'refs/heads/soma'), `soma/${id}`);
   assert.equal(repo.git('fsck'), '');
   await commit(tree.dir, 'work');

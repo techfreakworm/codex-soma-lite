@@ -260,11 +260,13 @@ test('K15: why they have to be locked: codex itself asks git about the worktree,
       `echo '* filter=p' > .gitattributes; touch README.md; echo "$PWD/.x" > "${gitdir}/commondir"; echo planted`,
     ].join('\n');
     const flags = workspace({ ...own, ...(locked && { [`${gitdir}/commondir`]: 'read', [`${gitdir}/gitdir`]: 'read', [`${gitdir}/config.worktree`]: 'read' }) });
-    // With a bus, codex tells it which commit the worktree is at and whether there are changes, and asks git for that.
+    // With a bus, codex tells it which commit the worktree is at and whether there are changes. It asks git for that, in
+    // the background, so the turn has to last a moment.
     const bus = `mcp_servers.codex_soma={command="${process.execPath}",args=["${STUB_BUS}"],env={STUB_LOG="${path.join(world.dir, 'bus.log')}"},default_tools_approval_mode="approve"}`;
     const { thread, said } = await desk.turn([...flags, '-c', bus], { trap });
     assert.match(said.trap, locked ? /not permitted.*commondir/ : /^planted$/);
-    const next = await desk.turn([...flags, '-c', bus], { nothing: 'true' }, thread, [callInScript('echo')]);
+    const pause = `for i in $(seq 40); do [ -e "${proof}" ] && break; sleep 0.1; done`;
+    const next = await desk.turn([...flags, '-c', bus], { pause }, thread, [callInScript('echo')]);
     assert.equal(next.code, 0, next.stderr);
     assert.equal(fs.existsSync(proof), !locked, locked ? 'locked: git keeps its real settings' : 'open: the next turn runs the lead\'s program');
   }

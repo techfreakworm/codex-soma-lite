@@ -347,5 +347,5 @@ Object.assign(process.env, world.env);
 const cleanupAll = () => { for (const each of [...worlds]) each.cleanup(); };
 process.on('exit', cleanupAll);
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
-  process.once(signal, () => { cleanupAll(); process.exit(code); });
+  process.on(signal, () => { cleanupAll(); process.exit(code); }); // not `once`, or a second signal ends us while we tidy up
 }

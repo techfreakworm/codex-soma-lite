@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -123,4 +124,25 @@ test('importing the helpers takes away what leads to the operator, and leaves th
   const env = JSON.parse(stdout);
   assert.partialDeepStrictEqual(env, switches);
   for (const [name, value] of Object.entries(operators)) assert.notEqual(env[name], value, name);
+});
+
+test('a test that is interrupted twice leaves nothing behind', needsTmux, async (t) => {
+  // `timeout` does that, and so does a second Ctrl-C: the next signal comes while the first one is still being handled.
+  const script = `const { createWorld, tmux } = await import(${JSON.stringify(new URL('../helpers.mjs', import.meta.url).href)});
+    const world = createWorld({ label: 'interrupted' });
+    tmux(world.socket, 'new-session', '-d', '-s', 'x', 'exec ' + world.bin + '/linger here');
+    console.log(world.dir);
+    setInterval(() => {}, 1000);`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => child.kill('SIGKILL'));
+  const ended = once(child, 'exit');
+  const [text] = await once(child.stdout, 'data');
+  const dir = String(text).trim();
+  assert.ok(processesOf(dir).some(({ command }) => command.includes('linger here')));
+  child.kill('SIGTERM');
+  await sleep(20);
+  child.kill('SIGTERM');
+  assert.deepEqual(await ended, [143, null]);
+  assert.deepEqual(processesOf(dir), []);
+  assert.ok(!fs.existsSync(dir));
 });

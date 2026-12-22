@@ -170,6 +170,22 @@ test('a server that a lead left running ends with the lead, and what the operato
   assert.equal(operator.exitCode ?? operator.signalCode, null, 'somebody may be looking at the work');
 });
 
+test('what the operator has started in the worktree of a finished task is left alone, by kill and by `down --all`', needsTmux, async (t) => {
+  const fleet = createFleet(t, { leads: { a: [goodTurn('a')] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'done');
+  await sleep(2100); // the start of a process is known to the second
+  // From a terminal that has been closed since, so it has no parent any more, like something that a lead has left behind.
+  spawn('/bin/sh', ['-c', 'nohup linger operator > /dev/null 2>&1 &'], { cwd: fleet.worktree('a'), env: fleet.world.env, stdio: 'ignore' });
+  const { pid } = await fleet.lingering('operator');
+  for (const args of [['kill', 'a'], ['down', '--all']]) {
+    await fleet.cli(args, { expect: null, timeout: 60_000 });
+    await sleep(1000);
+    assert.ok(isAlive(pid), args.join(' '));
+  }
+});
+
 test('a program that has left the worktree ends with its lead as well', needsTmux, async (t) => {
   const fleet = createFleet(t, {
     leads: {

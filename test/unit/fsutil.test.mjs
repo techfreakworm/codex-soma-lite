@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import fs, { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { world } from '../helpers.mjs';
 import { SomaError } from '../../lib/paths.mjs';
@@ -16,12 +17,15 @@ const FSUTIL = new URL('../../lib/fsutil.mjs', import.meta.url).href;
 
 /** Run `source` as a separate node process; `lock` and `file` are its arguments. */
 function child(source, ...args) {
-  const proc = spawn(process.execPath, ['--input-type=module', '-e', `import * as fsu from ${JSON.stringify(FSUTIL)};\nimport fs from 'node:fs';\nconst [,...argv] = process.argv;\n${source}`, ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const proc = spawn(process.execPath, ['--input-type=module', '-e', `import * as fsu from ${JSON.stringify(FSUTIL)};\nimport fs from 'node:fs';\nconst [,...argv] = process.argv;\n${source}`, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
   proc.out = '';
+  proc.err = '';
   proc.stdout.on('data', (d) => { proc.out += d; });
+  proc.stderr.on('data', (d) => { proc.err += d; });
+  proc.closed = once(proc, 'close'); // by then all its output has arrived
   return proc;
 }
-const finished = async (proc) => (proc.exitCode !== null || proc.signalCode !== null ? undefined : once(proc, 'exit'));
+const finished = (proc) => proc.closed;
 
 /** Deps with a hand-moved clock and a table of fake processes: `{pid: startMs}`. Sleeping moves the clock. */
 function fakeDeps({ pid = 100, alive = { 100: 1_000 }, unreadable = new Set() } = {}) {
@@ -246,6 +250,33 @@ test('a waiter that acts on an old look at the lock backs off from a newer holde
   assert.throws(() => withLock(lock, () => assert.fail('two holders'), { timeoutMs: 50, deps: b }), (e) => code('E_LOCK_TIMEOUT')(e) && /pid 300/.test(e.message));
 });
 
+test('a waiter whose late record is cleaned up by somebody else goes on waiting', (t) => {
+  // B acts on an old look and links a number that is no longer the highest. Before B looks again, the next holder deletes
+  // all lower numbers, B's among them. That is no reason to fail.
+  const lock = join(scratch(), 'a.lock');
+  abandon(lock, fakeDeps({ pid: 100 }));
+  const other = fakeDeps({ pid: 300, alive: { 200: 5_000, 300: 6_000 } });
+  const turn = () => withLock(lock, () => {}, { deps: other });
+  const b = fakeDeps({ pid: 200, alive: { 200: 5_000, 300: 6_000 } });
+  let looked = false;
+  b.isAlive = (pid) => {
+    if (!looked) { looked = true; turn(); turn(); } // between B's look and B's link: numbers 2 and 3, and 2 is gone again
+    return pid in b.alive;
+  };
+  const { linkSync } = fs;
+  let linked = false;
+  fs.linkSync = (from, to) => {
+    linkSync(from, to);
+    if (!linked && from.includes('.200-')) { linked = true; assert.match(to, /\/2$/); turn(); } // right after B's link
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.linkSync = linkSync; syncBuiltinESMExports(); });
+  assert.equal(withLock(lock, () => 'in', { timeoutMs: 50, deps: b }), 'in');
+  assert.ok(linked);
+  turn();
+  assert.equal(readdirSync(lock).length, 1, 'late records do not pile up');
+});
+
 test('separate processes never lose an update', async () => {
   const dir = scratch();
   const [lock, file] = [join(dir, 'c.lock'), join(dir, 'count.json')];
@@ -256,7 +287,7 @@ test('separate processes never lose an update', async () => {
     }`;
   const procs = Array.from({ length: 6 }, () => child(source, lock, file));
   await Promise.all(procs.map(finished));
-  assert.deepEqual(procs.map((p) => p.exitCode), [0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(procs.map((p) => p.exitCode), [0, 0, 0, 0, 0, 0], procs.map((p) => p.err).join(''));
   assert.equal(readFileSync(file, 'utf8'), '360');
 });
 
@@ -280,7 +311,7 @@ test('holders that are killed inside the lock never let two processes in', async
     const procs = Array.from({ length: 8 }, () => child(source, lock, mark));
     await Promise.all(procs.map(finished));
     killed += procs.filter((p) => p.signalCode === 'SIGKILL').length;
-    assert.deepEqual(procs.map((p) => p.out).join(''), '');
+    assert.deepEqual(procs.map((p) => p.out + p.err).join(''), '');
   }
   assert.ok(killed > 10, `only ${killed} takeovers were provoked`);
   assert.ok(existsSync(lock));

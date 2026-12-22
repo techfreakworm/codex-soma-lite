@@ -329,6 +329,32 @@ test('setup runs once, before the lead, and its failure is final', async () => {
   assert.equal(taken.fleetEvents()[0][1].reason, 'branch-exists');
 });
 
+/** What the operator does after a failure: change the settings and resume. */
+function resumeWith(lead, repoSettings) {
+  writeJsonAtomic(paths(world.home).config, { ...FAST, repos: { app: { path: lead.repo.dir, ...repoSettings } } });
+  updateFleet(world.home, (fleet) => {
+    transition(getRow(fleet, lead.id), 'queued', { now: 3 });
+    transition(getRow(fleet, lead.id), 'running', { now: 4 });
+  });
+}
+
+test('a setup that failed starts over in a clean tree', async () => {
+  const lead = play([[DONE]], { repoSettings: { setup: 'echo x > left.txt; echo changed > README.md' } });
+  assert.equal(await lead.start(), 'failed');
+  assert.deepEqual([lead.fleetEvents()[0][1].reason, lead.fleetEvents()[0][1].files.sort()], ['dirty-tree', ['README.md', 'left.txt']]);
+  resumeWith(lead, { setup: 'test ! -e left.txt' });
+  assert.equal(await lead.start(), 'completing');
+});
+
+test('a setup command that is added later leaves the work of the lead alone', async () => {
+  const lead = play([[{ run: 'echo mine > work.txt' }, { file: { type: 'ERROR', payload: { message: 'no node_modules' } } }], [DONE]]);
+  assert.equal(await lead.start(), 'failed');
+  resumeWith(lead, { setup: 'echo ran > ../../../late-setup' });
+  assert.equal(await lead.start(), 'completing');
+  assert.equal(fs.readFileSync(path.join(world.home, 'late-setup'), 'utf8'), 'ran\n', 'it is what the lead was waiting for');
+  assert.equal(fs.readFileSync(path.join(lead.row().worktree, 'work.txt'), 'utf8'), 'mine\n');
+});
+
 test('a new runner ends what a dead one left behind and continues the thread', async () => {
   const lead = play([[{ run: `sleep 300 > /dev/null 2>&1 & echo $! > ${path.join(world.dir, 'left.pid')}` }, { signal: 'SIGKILL' }], [DONE]]);
   await assert.rejects(lead.start());

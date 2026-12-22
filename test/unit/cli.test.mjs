@@ -218,7 +218,8 @@ function treeOf(s, id) {
   return dir;
 }
 const tasks = (...ids) => JSON.stringify(ids.map((id) => ({ id, title: 'x', repo: 'app', brief: 'x' })));
-const DEAD = { pid: 4_000_000, start: 1, phase: 'turn', beat: 1, codex: null, children: [] };
+/** The record of a runner that has died a moment ago. */
+const dead = (more = {}) => ({ pid: 4_000_000, start: Date.now() - 60_000, phase: 'turn', beat: Date.now(), codex: null, children: [], ...more });
 
 test('kill works with damaged settings', async (t) => {
   const s = scene(t);
@@ -235,9 +236,32 @@ test('kill ends what a dead runner has left, also when no watchdog is there to d
   await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
   const { pid } = await orphan(t, s, treeOf(s, 'a')); // nobody has written it down
   s.set('a', { status: 'running', launched_at: Date.now() - 60_000 });
-  writeJsonAtomic(s.p.lead('a').runner, { ...DEAD, start: Date.now() - 60_000 });
+  writeJsonAtomic(s.p.lead('a').runner, dead());
   assert.match(await s.ok('kill', 'a', 'enough'), /a is stopped/);
   assert.deepEqual([pidStart(pid), s.row('a').status, s.row('a').reason, fs.existsSync(s.p.lead('a').stop)], [null, 'killed', 'enough', false]);
+});
+
+test('what the operator has started in finished work survives kill and down --all, as often as they are run', async (t) => {
+  const s = scene(t, { stop_grace_s: 0 });
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  const tree = treeOf(s, 'a');
+  s.set('a', { status: 'done', finished_at: Date.now() });
+  writeJsonAtomic(s.p.lead('a').runner, dead({ start: Date.now() - 60_000, beat: Date.now() }));
+  await sleep(2100); // it was over a moment ago
+  const { pid } = await orphan(t, s, tree);
+  const { code, err } = await s.cli('kill', 'a');
+  assert.deepEqual([code, /a is already done/.test(err), pidStart(pid) !== null], [3, true, true], err);
+  await s.cli('down', '--all');
+  assert.notEqual(pidStart(pid), null);
+
+  // Without the list nobody can say that the task was over. Then its last sign of life counts, and no look at it may bring that forward.
+  const beat = Date.now() - 600_000;
+  writeJsonAtomic(s.p.lead('a').runner, dead({ start: beat - 60_000, beat }));
+  fs.writeFileSync(s.p.fleet, '{ oops');
+  for (const nth of ['first', 'second']) {
+    await s.cli('down', '--all');
+    assert.deepEqual([pidStart(pid) !== null, readJson(s.p.lead('a').runner).beat], [true, beat], nth);
+  }
 });
 
 test('kill ends what a finished task has left, and otherwise says that it is over', async (t) => {
@@ -247,7 +271,7 @@ test('kill ends what a finished task has left, and otherwise says that it is ove
   const over = await s.cli('kill', 'a');
   assert.deepEqual([over.code, /a is already failed/.test(over.err)], [3, true], over.err);
   const [known, unknown] = [await orphan(t, s), await orphan(t, s, treeOf(s, 'a'))];
-  writeJsonAtomic(s.p.lead('a').runner, { ...DEAD, codex: known });
+  writeJsonAtomic(s.p.lead('a').runner, dead({ codex: known }));
   assert.match(await s.ok('kill', 'a'), /a was already failed, but 2 of its processes were still running.*logs\/a\.log/);
   assert.deepEqual([pidStart(known.pid), pidStart(unknown.pid), s.row('a').status], [null, null, 'failed']);
   assert.match(fs.readFileSync(s.p.log('a'), 'utf8'), new RegExp(`ended a leftover process: ${known.pid} `));
@@ -541,7 +565,7 @@ test('down --all ends whoever does not listen, and names what it could not end',
   const deaf = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); console.log('up'); setInterval(() => {}, 1000)"], { stdio: ['ignore', 'pipe', 'ignore'] });
   t.after(() => deaf.kill('SIGKILL'));
   await new Promise((resolve) => { deaf.stdout.once('data', resolve); });
-  const running = (id, { pid }) => writeJsonAtomic(s.p.lead(id).runner, { ...DEAD, pid, start: pidStart(pid) });
+  const running = (id, { pid }) => writeJsonAtomic(s.p.lead(id).runner, dead({ pid, start: pidStart(pid) }));
   for (const id of ['deaf', 'undead']) s.set(id, { status: 'running', launched_at: Date.now() - 60_000 });
   running('deaf', deaf);
   // Somebody else starts this one again and again.
@@ -565,11 +589,11 @@ test('down --all goes by what runs, not by the list of tasks', needsTmux, async 
   for (const damage of damages) {
     // The runner of a died when it could not read the list, and left codex behind, with a program that is written down nowhere.
     const [codex, server] = [await orphan(t, s), await orphan(t, s, treeOf(s, 'a'))];
-    writeJsonAtomic(s.p.lead('a').runner, { ...DEAD, start: Date.now() - 60_000, codex });
+    writeJsonAtomic(s.p.lead('a').runner, dead({ start: Date.now() - 60_000, codex }));
     s.set('a', { status: 'running', launched_at: Date.now() - 60_000 });
     // The operator looks at finished work, long after its lead has ended.
     const his = await orphan(t, s, treeOf(s, 'over'));
-    writeJsonAtomic(s.p.lead('over').runner, { ...DEAD, start: Date.now() - 3_600_000, beat: Date.now() - 3_000_000 });
+    writeJsonAtomic(s.p.lead('over').runner, dead({ start: Date.now() - 3_600_000, beat: Date.now() - 3_000_000 }));
     const good = fs.readFileSync(s.p.fleet, 'utf8');
     damage?.(s.p.fleet);
     const { code, out, err } = await s.cli('down', '--all');
@@ -578,6 +602,18 @@ test('down --all goes by what runs, not by the list of tasks', needsTmux, async 
     assert.match(out, /stopped a\. /);
     assert.deepEqual([pidStart(codex.pid), pidStart(server.pid), pidStart(his.pid) === null], [null, null, false], `${damage}`);
     assert.equal(readJson(s.p.lead('a').runner).phase, 'stopped', 'which is no death, so it does not count as one');
+  }
+});
+
+test('a codex that went on without its runner has lived until it is ended, and so has the lead', async (t) => {
+  const s = scene(t, { stop_grace_s: 0 });
+  await s.ok('enqueue', '--file', s.file('two.json', tasks('a', 'b')));
+  for (const [id, args] of [['a', ['kill', 'a']], ['b', ['down', '--all']]]) {
+    const [codex, server] = [await orphan(t, s), await orphan(t, s, treeOf(s, id))];
+    writeJsonAtomic(s.p.lead(id).runner, dead({ start: Date.now() - 900_000, beat: Date.now() - 600_000, codex }));
+    s.set(id, { status: 'running', launched_at: Date.now() - 900_000 });
+    await s.ok(...args);
+    assert.deepEqual([pidStart(codex.pid), pidStart(server.pid)], [null, null], `${args.join(' ')}: codex started the server long after its runner had died`);
   }
 });
 

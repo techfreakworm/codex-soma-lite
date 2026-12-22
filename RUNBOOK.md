@@ -119,6 +119,7 @@ middle of a command. If the message comes while its finished work is being check
 
 To stop it: `codex-soma kill ID "why"`. Its branch and worktree stay. When it says "stopped", nothing of the lead is running
 any more; otherwise it names what it couldn't end. For a task that is over already, it ends whatever is still running of it.
+Programs that you have started in its worktree after it was over are left alone.
 
 A text that starts with a dash needs `--` before it: `codex-soma answer ID -- "-1 is fine"`.
 

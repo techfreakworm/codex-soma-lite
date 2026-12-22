@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CLI, createRepo, isAlive, sleep, waitFor, world } from '../helpers.mjs';
-import { run } from '../../lib/codex.mjs';
+import { processDeps, run } from '../../lib/codex.mjs';
 import { recordSetup } from '../../lib/aside.mjs';
 import { DEFAULTS, loadConfig } from '../../lib/config.mjs';
 import { enqueue, getRow, readFleet, updateFleet } from '../../lib/fleet.mjs';
@@ -279,6 +279,18 @@ test('a check that is cut short takes along the server that it had started', asy
   await running;
   assert.equal(task.gate().state, 'stopped');
   await waitFor(() => !isAlive(pid), { timeout: 2000, what: 'the server to be ended' });
+});
+
+test('a long check shows now and then that it lives', async () => {
+  const task = await completing({ verify_hint: 'sleep 1.5' });
+  await task.work('one.txt');
+  let slept = 0;
+  const running = runGate({ home: world.home, id: task.id, deps: { ...processDeps, now: () => Date.now() + slept } });
+  await waitFor(() => fs.existsSync(paths(world.home).lead(task.id).gate) && task.gate().state === 'running', { what: 'the check' });
+  slept = 600_000;
+  await waitFor(() => task.gate().state === 'running' && task.gate().at > Date.now() + 500_000, { timeout: 1400, what: 'a new sign of life' });
+  await running;
+  assert.deepEqual([task.gate().state, task.gate().pass], ['done', true]);
 });
 
 test('one task has one check at a time: a second worker leaves everything to the first', async () => {

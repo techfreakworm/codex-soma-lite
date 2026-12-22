@@ -20,7 +20,7 @@ import { NO_REPO, getRow, readFleet, transition, updateFleet, waitsFor } from '.
 import { isAlive, pidStart, sameStart, withLock, writeJsonAtomic } from '../lib/fsutil.mjs';
 import { mostTokens } from '../lib/harness.mjs';
 import { isStale, readLease, release } from '../lib/lease.mjs';
-import { endAll, logTo, recordOf, troubleOf } from '../lib/leftovers.mjs';
+import { endAll, endOfLife, logTo, recordOf, troubleOf } from '../lib/leftovers.mjs';
 import { runOrch } from '../lib/orch-runner.mjs';
 import { SomaError, ensureTree, isValidId, paths, resolveHome } from '../lib/paths.mjs';
 import { runLead } from '../lib/runner.mjs';
@@ -368,22 +368,23 @@ const end = (pid, signal) => { try { process.kill(pid, signal); } catch { /* it 
 /** The ids of all leads that were ever started. Each has a folder, also when the list of tasks is damaged or was moved away. */
 const leadsIn = ({ leadsDir }) => (existsSync(leadsDir) ? readdirSync(leadsDir).filter(isValidId) : []);
 
-/** The status of a lead, or null when nobody can say. */
-function statusOf(home, id) {
+/** The rows of the leads by id. There are none when nobody can read the list. */
+function rowsOf(home) {
   try {
-    return getRow(readFleet(home), id)?.status ?? null;
+    return new Map(readFleet(home).tasks.map((row) => [row.id, row]));
   } catch {
-    return null;
+    return new Map();
   }
 }
+const lifeOf = (p, id, rows) => endOfLife(p.lead(id), rows.get(id) ?? null);
 
 /**
  * End what a lead has left and put back what a check of it had moved aside, so that its worktree is as the lead left it. Everything
  * that stops one from here ends with this. Returns what went wrong, in sentences.
  */
-async function clearUp(home, id, options) {
+async function clearUp(home, id, until = lifeOf(paths(home), id, rowsOf(home))) {
   const p = paths(home);
-  const trouble = troubleOf(id, await endAll(p.lead(id), { say: logTo(p.log(id)), ...options }));
+  const trouble = troubleOf(id, await endAll(p.lead(id), { until, say: logTo(p.log(id)) }));
   await giveBack({ home, id, env }).catch((e) => trouble.push(e.message));
   return trouble;
 }
@@ -413,6 +414,8 @@ async function atWork(p, tmux) {
  * in sentences.
  */
 async function stopAll(p, tmux) {
+  const before = rowsOf(p.home);
+  const lifetimes = new Map(leadsIn(p).map((id) => [id, lifeOf(p, id, before)])); // before anything is ended that shows it
   const names = new Set();
   const told = new Set();
   const patience = Date.now() + patienceOf(p.home) * 1000;
@@ -430,15 +433,16 @@ async function stopAll(p, tmux) {
   }
   for (const pane of await tmux.list() ?? []) if (isOurs(pane)) await tmux.kill(pane.session);
   const trouble = left.map(({ id, what, pid }) => `could not stop ${id} (${what}, process ${pid})`);
+  const rows = rowsOf(p.home);
   for (const id of leadsIn(p)) {
     const files = p.lead(id);
-    const [status, runner, gate] = [statusOf(p.home, id), recordOf(files.runner), recordOf(files.gate)];
-    if (status !== null && !AT_WORK.includes(status) && !names.has(id)) continue;
-    // Nobody can say whether this one was over long ago. What came later in its worktree may be the operator's.
-    const unknown = status === null && !names.has(id) && { until: (runner?.beat ?? 0) + 60_000 };
-    trouble.push(...await clearUp(p.home, id, { ...unknown }));
-    // Whoever had no time to say so did not die either, and checks that were cut short do not count.
-    if (runner && !lives(runner)) writeJsonAtomic(files.runner, { ...runner, codex: null, children: [], phase: 'stopped', beat: Date.now() });
+    const [row, runner, gate] = [rows.get(id), recordOf(files.runner), recordOf(files.gate)];
+    if (row && !AT_WORK.includes(row.status) && !names.has(id)) continue;
+    trouble.push(...await clearUp(p.home, id, lifetimes.get(id)));
+    // Whoever had no time to say so did not die either, and checks that were cut short do not count. When it last gave a sign of
+    // life stays as it is: without the list nobody knows whether this one was over long ago.
+    const beat = Math.max(runner?.beat ?? 0, (row?.launched_at ?? -1) + 1);
+    if (runner && !lives(runner)) writeJsonAtomic(files.runner, { ...runner, codex: null, children: [], phase: 'stopped', beat });
     if (['running', 'starting'].includes(gate?.state) && !lives(gate)) writeJsonAtomic(files.gate, { ...gate, state: 'stopped', tries: Math.max(0, gate.tries - 1) });
   }
   return { stopped: [...names], trouble };
@@ -455,7 +459,7 @@ const patienceOf = (home) => settingsOf(home).stop_grace_s + 10;
 async function stopOrch() {
   const { orch } = paths(homeOf());
   if (!lives(recordOf(orch.runner))) {
-    await endAll(orch, { say: logTo(paths(homeOf()).log('orch')) });
+    await endAll(orch, { until: endOfLife(orch, null), say: logTo(paths(homeOf()).log('orch')) });
     // One that died has not given its lease back. The watchdog takes that for an accident, and would start it again.
     const lease = readLease(homeOf());
     if (lease?.kind !== 'headless') return false;
@@ -468,7 +472,7 @@ async function stopOrch() {
   await tmuxOf().kill('orch');
   if (!gone) {
     await sweep([recordOf(orch.runner)]);
-    await endAll(orch, { say: logTo(paths(homeOf()).log('orch')) });
+    await endAll(orch, { until: endOfLife(orch, null), say: logTo(paths(homeOf()).log('orch')) });
     warn('the orchestrator did not stop by itself, so it was ended');
   }
   return true;
@@ -687,13 +691,14 @@ async function kill(args) {
   const { ID: lead, reason = 'stopped by the operator' } = read(args, ['ID', 'reason?']);
   const home = homeOf();
   const { status, ended } = await controls().kill({ lead, reason });
-  const over = () => FINISHED.includes(statusOf(home, lead));
+  const statusOf = () => rowsOf(home).get(lead)?.status;
+  const over = () => FINISHED.includes(statusOf());
   const asked = new Set();
   if (status === 'stopping' && !await until(async () => over() || endAlone(home, lead, asked), patienceOf(home))) {
     say(`${lead} was told to stop, but has not yet. Watch it with: codex-soma status`);
     return 0;
   }
-  const now = statusOf(home, lead);
+  const now = statusOf();
   const trouble = await clearUp(home, lead); // whoever has stopped it may have overlooked something
   if (trouble.length > 0) throw new SomaError('E_STILL_RUNNING', trouble.join('\n'));
   if (ended) say(`${lead} was already ${now}, but ${ended} of its processes ${ended === 1 ? 'was' : 'were'} still running. Now that is stopped as well; ${paths(home).log(lead)} says what it was`);

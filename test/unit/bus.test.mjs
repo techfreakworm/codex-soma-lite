@@ -756,12 +756,21 @@ test('soma_kill also ends what a finished lead has left running, and only then',
   const code = "const c = require('node:child_process').spawn('sleep', ['60'], { detached: true, stdio: 'ignore' }); console.log(c.pid); c.unref();";
   const pid = Number((await run(process.execPath, ['-e', code])).stdout);
   t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* it is gone */ } });
-  writeJsonAtomic(paths(home).lead('a').runner, { pid: 999_999, start: 5, codex: null, children: [{ pid, start: realDeps.pidStart(pid) }] });
+  writeJsonAtomic(paths(home).lead('a').runner, { pid: 999_999, start: 5, beat: T - 600_000, codex: null, children: [{ pid, start: realDeps.pidStart(pid) }] });
   const { status, ended } = await tool('soma_kill', { lead: 'a', reason: 'something of it still runs' });
   assert.deepEqual([status, ended], ['failed', 1]);
   assert.equal(isAlive(pid), false);
   assert.equal(readStream(home, 'fleet').at(-1).type, 'KILLED');
   await no('BAD_STATE', 'soma_kill', { lead: 'a', reason: 'x' });
+
+  // The operator looks at the result, long after the lead has ended. That is his.
+  const tree = mkdtempSync(join(world.tmp, 'tree-'));
+  writeJsonAtomic(paths(home).lead('a').tree, { dir: tree });
+  updateFleet(home, (f) => { getRow(f, 'a').finished_at = Date.now() - 5000; });
+  const his = Number((await run(process.execPath, ['-e', code], { cwd: tree })).stdout);
+  t.after(() => { try { process.kill(his, 'SIGKILL'); } catch { /* it is gone */ } });
+  await no('BAD_STATE', 'soma_kill', { lead: 'a', reason: 'x' });
+  assert.equal(isAlive(his), true);
 });
 
 test('soma_resume puts a stopped lead back in the queue, with a note', async () => {

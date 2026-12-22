@@ -219,6 +219,20 @@ test('a question waits without codex, and the answer resumes the same thread', a
   assert.equal(lead.row().question, null);
 });
 
+test('a lead that waits, or whose setup takes long, shows now and then that it lives', async () => {
+  const lead = play([[ASK], [DONE]], { repoSettings: { setup: 'sleep 1' } });
+  const beatOf = () => fs.existsSync(lead.files.runner) && JSON.parse(fs.readFileSync(lead.files.runner, 'utf8'));
+  const running = lead.start();
+  await waitFor(() => beatOf().phase === 'setup', { what: 'the setup' });
+  lead.slept = 100_000;
+  await waitFor(() => beatOf().phase === 'setup' && beatOf().beat > Date.now() + 50_000, { timeout: 900, what: 'a sign of life during the setup' });
+  await waitFor(() => lead.row().status === 'waiting', { what: 'the question' });
+  lead.slept = 200_000;
+  await waitFor(() => beatOf().phase === 'waiting' && beatOf().beat > Date.now() + 150_000, { timeout: 2000, what: 'a sign of life while it waits' });
+  post(world.home, lead.id, { kind: 'answer', text: 'This one.', question_id: 'q1', from: 'operator' });
+  assert.equal(await running, 'completing');
+});
+
 test('a question nobody answers gives the slot back', async () => {
   const lead = play([[ASK]], { settings: { blocked_slot_minutes: 0.002 } });
   let known = null;

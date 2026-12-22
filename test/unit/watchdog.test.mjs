@@ -280,6 +280,16 @@ test('a task can be stopped while it is being checked', async (t) => {
 
 // ------------------------------------------------------------------------------------------- parked, limits and budgets
 
+test('a lead that parked just before it saw the request to stop is stopped, not started again', async (t) => {
+  const s = scene(t, ['a']);
+  s.set('a', 'parked', { reason: 'stalled' });
+  s.file('a', 'stop', { reason: 'wrong task' });
+  post(s.home, 'a', { kind: 'message', text: 'go on' }); // which would bring it back
+  await s.tick();
+  assert.deepEqual([s.row('a').status, s.row('a').reason, s.launched], ['killed', 'wrong task', []]);
+  assert.ok(!fs.existsSync(s.p.lead('a').stop));
+});
+
 test('a parked lead returns to the queue when what stopped it is gone', async (t) => {
   const s = scene(t, ['ask', 'cash', 'limit', 'still'], { max_leads: 1 });
   s.enqueue('busy');

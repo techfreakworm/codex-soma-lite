@@ -28,6 +28,8 @@ export const harness = (payload = {}) => report('HARNESS', {
 export const completed = (payload = {}) => report('COMPLETED', { summary: 'the change is committed', ...payload });
 export const ask = (question, more = {}) => ({ tool: 'soma_ask', args: { question, ...more } });
 export const change = (name, message = `feat: add ${name}`) => ({ commit: message, files: { [`${name}.txt`]: `${name}\n` } });
+/** A shell command that leaves `linger <name>` behind, in a session of its own, as test servers and daemons like to do. */
+export const detached = (name) => `node -e 'require("child_process").spawn("linger", ["${name}"], { detached: true, stdio: "ignore" }).unref()'`;
 /** A lead that does everything right in one turn. */
 export const goodTurn = (name = 'work') => [started, harness(), change(name), completed()];
 
@@ -63,8 +65,8 @@ export function createFleet(t, { leads = {}, script = {}, config = {}, repo: rep
     },
 
     /** Runs `codex-soma <args>` to the end: {code, stdout, stderr}. Fails the test on any exit code but `expect`. */
-    async cli(args, { expect = 0, env = world.env, timeout = 30_000 } = {}) {
-      const child = spawn(process.execPath, [CLI, ...args], { cwd: world.dir, env: assertSafeEnv(env), stdio: ['ignore', 'pipe', 'pipe'], timeout });
+    async cli(args, { expect = 0, env = world.env, timeout = 30_000, node = process.execPath } = {}) {
+      const child = spawn(node, [CLI, ...args], { cwd: world.dir, env: assertSafeEnv(env), stdio: ['ignore', 'pipe', 'pipe'], timeout });
       const out = { stdout: '', stderr: '' };
       child.stdout.on('data', (chunk) => { out.stdout += chunk; });
       child.stderr.on('data', (chunk) => { out.stderr += chunk; });
@@ -163,7 +165,8 @@ export function createFleet(t, { leads = {}, script = {}, config = {}, repo: rep
 
     /** Everything worth knowing when a test gets stuck. */
     describe() {
-      const rows = fs.existsSync(file('state/fleet.json')) ? JSON.parse(fs.readFileSync(file('state/fleet.json'), 'utf8')).tasks : [];
+      let rows = [];
+      try { rows = JSON.parse(fs.readFileSync(file('state/fleet.json'), 'utf8')).tasks; } catch { /* not there yet, or damaged on purpose */ }
       const tail = (name) => (fs.existsSync(file(name)) ? fs.readFileSync(file(name), 'utf8').split('\n').slice(-12).join('\n') : '(none)');
       return [
         ...rows.map((row) => `row ${row.id}: ${row.status} ${row.reason ?? ''}`),

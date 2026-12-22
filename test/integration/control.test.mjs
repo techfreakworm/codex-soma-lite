@@ -35,6 +35,23 @@ test('kill ends the lead and everything it runs, and resume continues the same t
   assert.equal(fleet.events('RESUMED', 'a').length, 1);
 });
 
+test('kill calls a lead stopped only when nothing of it runs any more', needsTmux, async (t) => {
+  // Its runner and codex have died, nobody has written down what they had started, and nobody watches.
+  const fleet = createFleet(t, { config: { meter_interval_s: 60, launch_grace_s: 1 }, leads: { a: [[started, harness(), { sh: 'linger command' }]] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.lingering('command');
+  const { pid, codex } = await waitFor(() => fleet.runner('a').codex && fleet.runner('a'), { what: 'the runner to name its codex' });
+  await fleet.cli(['down']);
+  for (const each of [pid, codex.pid]) process.kill(each, 'SIGKILL');
+  await sleep(1500);
+  const { stdout } = await fleet.cli(['kill', 'a', 'enough']);
+  if (/\bis stopped\b/.test(stdout)) await waitFor(() => fleet.processes(/linger command/).length === 0, { timeout: 3000, what: `its command to end; kill said "${stdout.trim()}"` });
+  await fleet.up();
+  await fleet.ended(/linger command/);
+  await fleet.until('a', 'killed');
+});
+
 test('a queued, a waiting and a parked lead can be killed as well', needsTmux, async (t) => {
   const fleet = createFleet(t, {
     config: { max_leads: 1, blocked_slot_minutes: 0.01 },

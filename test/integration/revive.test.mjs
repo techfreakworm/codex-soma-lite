@@ -77,6 +77,17 @@ test('codex crashing takes its runner down, and the fourth death is final', need
   await fleet.toast(/\ba was given up|a.*gave up|given up.*\ba\b/i);
 });
 
+test('a lead that is given up leaves nothing running', needsTmux, async (t) => {
+  // The first death is the last one here. With the usual settings it is the fourth.
+  const fleet = createFleet(t, { config: { revive: { max: 0, cooldown_s: [0.2] } }, leads: { a: [[started, harness(), { sh: 'linger command' }]] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.lingering('command');
+  process.kill(fleet.runner('a').pid, 'SIGKILL'); // codex and its command live on
+  await fleet.until('a', 'failed');
+  await fleet.ended(/linger command| exec /);
+});
+
 test('a runner that dies while its lead waits for an answer comes back without using an attempt', needsTmux, async (t) => {
   const fleet = createFleet(t, {
     leads: { a: [[started, harness(), ask('Which colour?')], [change('a'), completed()]] },

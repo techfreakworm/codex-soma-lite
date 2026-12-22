@@ -3,8 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { needsTmux, waitFor } from '../helpers.mjs';
-import { change, completed, createFleet, goodTurn, harness, started } from './support.mjs';
+import { change, completed, createFleet, detached, goodTurn, harness, started } from './support.mjs';
 
 const TRAILER = 'Co-Authored-By: Somebody <somebody@example.invalid>';
 
@@ -123,6 +124,35 @@ test('a verify command that hangs is a failure, and nothing of it survives', nee
   await fleet.until('a', 'done');
   assert.deepEqual(fleet.events('VERIFY').map((event) => event.payload.status), ['timeout', 'pass']);
   await fleet.ended(/linger| sandbox /);
+});
+
+test('a kill ends a check with everything that it has started', needsTmux, async (t) => {
+  const fleet = createFleet(t, { config: { verify_timeout_s: 120 }, leads: { a: [goodTurn('a')] } });
+  await fleet.enqueue({ id: 'a', verify_hint: `${detached('server')}; linger check` });
+  await fleet.up();
+  for (const name of ['server', 'check']) await fleet.lingering(name);
+  await fleet.cli(['kill', 'a', 'not needed any more']);
+  await fleet.until('a', 'killed');
+  await fleet.ended(/linger (server|check)|codex-soma\.mjs gate/);
+});
+
+test('one task never has two checks at once, even when the first is slow to start', needsTmux, async (t) => {
+  const fleet = createFleet(t, { config: { launch_grace_s: 1 }, leads: { a: [[started, harness(), { hold: 'end' }, change('a'), completed()]] } });
+  // Like a test suite that needs a port for itself: a second one at the same time fails.
+  await fleet.enqueue({ id: 'a', verify_hint: 'mkdir "$HOME/port" || { echo x > "$HOME/two-at-once"; exit 1; }; sleep 3; rmdir "$HOME/port"' });
+  // The fleet runs on a node of its own. Once the lead is at work, it takes that node longer than launch_grace_s to start, as on
+  // a Mac that is very busy or was asleep just then.
+  const node = path.join(fleet.world.dir, 'node');
+  fs.copyFileSync(process.execPath, node, fs.constants.COPYFILE_FICLONE);
+  fs.chmodSync(node, 0o755);
+  await fleet.cli(['up'], { node });
+  await fleet.event('HARNESS', 'a');
+  fs.rmSync(node);
+  fs.writeFileSync(node, `#!/bin/sh\nsleep 1.5\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+  fleet.codex.release('end');
+  const row = await fleet.until('a', 'done', { timeout: 60_000 });
+  assert.ok(!fs.existsSync(path.join(fleet.world.userHome, 'two-at-once')));
+  assert.deepEqual([row.status, fleet.events('GATE_FAILED').length], ['done', 0]);
 });
 
 test('a check that somebody else kills is run again, and does not cost the lead its fix round', needsTmux, async (t) => {

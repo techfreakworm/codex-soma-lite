@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { needsTmux, sleep, waitFor } from '../helpers.mjs';
-import { ask, change, completed, createFleet, goodTurn, harness, started } from './support.mjs';
+import { ask, change, completed, createFleet, detached, goodTurn, harness, started } from './support.mjs';
 
 const turns = (fleet) => fleet.codex.invocations({}).filter(({ command }) => command !== 'sandbox').length;
 const running = (fleet) => fleet.processes(/./).map(({ command }) => command.slice(0, 160));
@@ -36,11 +36,11 @@ test('during a setup command: no lead starts, and the next `up` runs it again', 
   assert.equal(fleet.events('SETUP_FAILED').length, 0, 'an interruption is not a failure');
 });
 
-test('during a check: it ends as well, and the next `up` runs it again', needsTmux, async (t) => {
+test('during a check: it ends as well, with a server that it has started, and the next `up` runs it again', needsTmux, async (t) => {
   const fleet = createFleet(t, { config: { verify_timeout_s: 120 }, leads: { a: [goodTurn('a')] } });
-  await fleet.enqueue({ id: 'a', verify_hint: `${once('check')}; test -f a.txt` });
+  await fleet.enqueue({ id: 'a', verify_hint: `[ -e "$HOME/again" ] || { ${detached('server')}; linger check; }; test -f a.txt` });
   await fleet.up();
-  await fleet.lingering('check');
+  for (const name of ['server', 'check']) await fleet.lingering(name);
   await down(fleet);
   assert.equal(fleet.row('a').status, 'completing');
   again(fleet);
@@ -69,6 +69,21 @@ test('while leads work, wait, and have programs in the background, also one that
   assert.deepEqual(fleet.commits('works'), ['feat: add a', 'feat: add b']);
   assert.equal(fleet.events('LEAD_DEAD').length, 0, 'none of them died');
 });
+
+for (const [what, file] of [['settings are', 'codex-soma.json']]) {
+  test(`also when the ${what} damaged: that may be why somebody wants to stop it all`, needsTmux, async (t) => {
+    const fleet = createFleet(t, { trouble: true, leads: { a: [[started, harness(), { sh: 'linger here' }], [change('a'), completed()]] } });
+    await fleet.enqueue('a');
+    await fleet.up();
+    await fleet.lingering('here');
+    const whole = fs.readFileSync(fleet.file(file));
+    fs.writeFileSync(fleet.file(file), whole.subarray(0, 25));
+    await down(fleet);
+    fs.writeFileSync(fleet.file(file), whole);
+    await fleet.up();
+    await fleet.until('a', 'done');
+  });
+}
 
 test('at any moment while a lead is being started', needsTmux, async (t) => {
   const fleet = createFleet(t, { leads: { a: [{ repeat: [started, { sh: 'linger here' }] }] } });

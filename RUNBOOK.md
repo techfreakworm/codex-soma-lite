@@ -198,7 +198,7 @@ example. Everything else is ready:
 - With internet a lead can read only its own files, its repository, git's settings and the tools on your `PATH`. What else
   it needs goes into `"read": ["~/data/models"]`. You can choose the same for a repository without internet:
   `"home": "closed"`.
-- `"web_search": true` is a switch of its own.
+- `"web_search": true` is a switch of its own, and works today. It closes the home in the same way.
 
 Until then, and often anyway, a `setup` command is enough: it runs outside the sandbox and has your network.
 

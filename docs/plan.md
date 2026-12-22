@@ -193,7 +193,7 @@ flowchart TB
 }
 ```
 
-`deny_read` adds to a built-in list (`lib/config.mjs`); `false` switches the list off, which is an error while any repository has internet or web search on. Per repository, `home` is "keys" or "closed" and `read` adds paths for a closed lead (§7). `internet` needs `hosts`, and is refused as a whole for now: `INTERNET_BLOCKED` in `lib/config.mjs` is the single switch.
+`deny_read` adds to a built-in list (`lib/config.mjs`); `false` switches the list off, which is an error while any repository has internet or web search on. Per repository, `home` is "open" or "closed" and `read` adds paths for a closed lead (§7). `internet` needs `hosts`, and is refused as a whole for now: one constant in `lib/config.mjs` is the single switch.
 
 Every wait is a key, and fractions are accepted, so tests can shrink them. A repo entry may also override `model` and `effort`.
 
@@ -557,7 +557,7 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 **The rules that follow from it** (`lib/sandbox.mjs`)
 
 1. Every lead and the orchestrator run with a profile on every turn. `deny_read` applies to all of them. What git needs for its settings, included files too, stays readable, because git ends when it can't open one.
-2. There are two read modes, built by one pure function. *keys*, the usual one: everything but `deny_read`. *closed*: `:minimal`, the worktree, the repository's git folder, git's settings, the tools on the `PATH`, `read`, and still nothing that is denied. Internet always means closed.
+2. There are two read modes, built by one pure function. *open*, the usual one: everything but `deny_read`. *closed*: `:minimal`, the worktree, the repository's git folder, git's settings, the tools on the `PATH`, `read`, and still nothing that is denied. Internet and web search always mean closed.
 3. For `<x>/bin` on the `PATH`, `<x>` is opened, but in the home only if it is a toolchain, with `lib`, `libexec` or `include` next to `bin`. Other tools keep logins next to their programs, so only `bin` is opened there.
 4. A network exists only with the proxy, the limited mode and named hosts. No command line can be built without them.
 5. Because codex says nothing about a rule it ignores, the effect is tried: before each lead starts, inside `codex sandbox` with the same limits, the denied paths, a marker file that always exists, and for a closed lead a file that no rule mentions. If one of them opens, the lead does not start. `doctor` does the same.

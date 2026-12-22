@@ -478,6 +478,9 @@ async function stopOrch() {
   return true;
 }
 
+/** What the orchestrator does when nobody can see what it spends. */
+const RESTS = `takes no more turns: ${UNMEASURED}. ${LOOK_AT}, then: codex-soma orch --stop, and codex-soma orch`;
+
 async function orch(args) {
   const { stop, new: fresh, force, instruction } = read(args, ['instruction?'], { stop: FLAG, new: FLAG, force: FLAG });
   const p = ensureTree(homeOf());
@@ -488,7 +491,7 @@ async function orch(args) {
   }
   const resting = recordOf(p.orch.usage)?.unmeasured;
   if (lives(recordOf(p.orch.runner))) {
-    if (resting) throw new SomaError('E_BAD_STATE', `the orchestrator takes no more turns: ${UNMEASURED}. ${LOOK_AT}, then: codex-soma orch --stop, and codex-soma orch`);
+    if (resting) throw new SomaError('E_BAD_STATE', `the orchestrator ${RESTS}`);
     if (fresh || force) throw new SomaError('E_BAD_STATE', 'the orchestrator is running. Stop it first: codex-soma orch --stop');
     if (!instruction) throw usage('the orchestrator is already running; give it an instruction');
     tellOrch(instruction);
@@ -514,6 +517,7 @@ function tell(args) {
   tellOrch(read(args, ['message']).message);
   const lease = holder(homeOf());
   if (!lease) say('noted, but nobody holds the fleet right now. Start an orchestrator with: codex-soma orch');
+  else if (lease.kind === 'headless' && recordOf(paths(homeOf()).orch.usage)?.unmeasured) say(`noted, but the orchestrator ${RESTS}`);
   else say(lease.kind === 'session' ? 'passed on to the session that holds the fleet' : 'passed on to the running orchestrator');
   return 0;
 }
@@ -602,7 +606,7 @@ function status(args) {
     ['state root', p.home],
     ['watchdog', lives(dog) ? `running, last tick ${ago(dog.beat)}` : 'not running; start it with: codex-soma up'],
     ['orchestrator', [now.lease ? `${now.lease.kind}, ${now.lease.stale ? 'silent since' : 'last seen'} ${ago(now.lease.heartbeat_at)}` : 'none',
-      ...(recordOf(p.orch.usage)?.unmeasured ? [`it takes no more turns: ${UNMEASURED}. ${LOOK_AT}, then: codex-soma orch --stop, and codex-soma orch`] : [])].join('. ')],
+      ...(recordOf(p.orch.usage)?.unmeasured ? [`it ${RESTS}`] : [])].join('. ')],
     ['queue', now.paused ? `PAUSED${now.pause_reason ? `: ${oneLine(now.pause_reason)}` : ''}` : 'open'],
     ['usage limits', `${describeLimits(now.limits)}${now.frozen_until ? `. No new leads until ${dayAndClock(now.frozen_until)}` : ''}`],
     ['slots', `${now.slots.used} of ${now.slots.max}`],

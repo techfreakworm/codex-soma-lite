@@ -87,7 +87,7 @@ test('what was started after the life of a lead is somebody else\'s, and whoever
   assert.ok(isAlive(late));
 });
 
-test('a lead lives until a minute after its last sign of life, and a task that is over until it was', () => {
+test('a lead lives until a minute after its last sign of life, and never longer than its task', () => {
   const MIN = 60_000;
   const files = paths(createWorld({ label: 'life' }).home).lead('a');
   const T = 1_800_000_000_000;
@@ -108,6 +108,7 @@ test('a lead lives until a minute after its last sign of life, and a task that i
   writeJsonAtomic(files.gate, { state: 'running', pid: 4, start: 40, at: T - 5 * MIN });
   assert.equal(life(), -4 * MIN, 'its check came later, and was cut short');
   for (const status of ['done', 'failed', 'killed']) assert.equal(life({ status, finished_at: T - 7 * MIN }), -7 * MIN, 'it ended with a clean-up, so nothing that came later is its own');
+  assert.equal(life({ status: 'killed', finished_at: T }), -4 * MIN, 'somebody has killed it just now, long after it had stopped working');
   assert.equal(life({ status: 'running', finished_at: null }), -4 * MIN);
   writeJsonAtomic(files.gate, { state: 'done', pid: 4, start: 40, at: T - 5 * MIN });
   assert.equal(life(), -5 * MIN, 'whatever ends in good order tidies up last');

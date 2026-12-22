@@ -254,6 +254,12 @@ test('what the operator has started in finished work survives kill and down --al
   await s.cli('down', '--all');
   assert.notEqual(pidStart(pid), null);
 
+  // A lead that is parked has not been working for a while either. Killing it only moves the row.
+  s.set('a', { status: 'parked', reason: 'needs-input', finished_at: null });
+  writeJsonAtomic(s.p.lead('a').runner, dead({ start: Date.now() - 900_000, beat: Date.now() - 600_000, phase: 'ended' }));
+  assert.match(await s.ok('kill', 'a'), /a is stopped/);
+  assert.deepEqual([s.row('a').status, pidStart(pid) !== null], ['killed', true]);
+
   // Without the list nobody can say that the task was over. Then its last sign of life counts, and no look at it may bring that forward.
   const beat = Date.now() - 600_000;
   writeJsonAtomic(s.p.lead('a').runner, dead({ start: beat - 60_000, beat }));
@@ -288,7 +294,7 @@ test('kill asks a check to stop, and ends it when nobody else is there, with wha
   const sandbox = await orphan(t, s, treeOf(s, 'b'));
   for (const [id, record] of [['a', { pid: worker.pid, start: pidStart(worker.pid) }], ['b', { pid: 4_000_000, start: 1 }]]) {
     s.set(id, { status: 'completing' });
-    writeJsonAtomic(s.p.lead(id).gate, { state: 'running', tries: 1, ...record });
+    writeJsonAtomic(s.p.lead(id).gate, { state: 'running', tries: 1, at: Date.now(), ...record });
     assert.match(await s.ok('kill', id, 'enough'), new RegExp(`${id} is stopped`));
     assert.deepEqual([s.row(id).status, s.row(id).reason], ['killed', 'enough']);
   }
@@ -455,6 +461,19 @@ test('doctor looks up every model that is set, and says what it could not look u
   fs.writeFileSync(path.join(s.w.userHome, 'logged-out'), '');
   assert.match((await models({}))[0], /^warn model gpt-6\.3-astra .*could not be checked.*nobody is logged in/);
   assert.match((await models({ lead: { model: 'gpt-6-luna', effort: 'low' }, orch: { model: 'gpt-6-luna', effort: 'low' } }))[0], /^ok model gpt-6-luna at low/, 'codex brings this one along');
+});
+
+test('status and tell say what is wrong when spending can\'t be measured, and what to do', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  s.set('a', { status: 'parked', reason: 'unmeasured' });
+  writeJsonAtomic(s.p.orch.usage, { unmeasured: true });
+  writeJsonAtomic(s.p.lease, { seq: 1, holder_id: 'orch-1', kind: 'headless', pid: process.pid, pid_start: pidStart(process.pid), wake: null, heartbeat_at: Date.now() });
+  const out = await s.ok('status');
+  assert.match(out, /^a +parked .* its spending can't be measured\..*codex-soma doctor.*CODEX_HOME.*codex-soma resume a$/m, 'all of it fits into the line');
+  assert.match(out, /^orchestrator .*takes no more turns: its spending can't be measured.*codex-soma orch --stop, and codex-soma orch$/m);
+  assert.match(await s.ok('tell', 'x'), /takes no more turns/);
+  assert.match(await s.ok('digest'), /spending can't be measured/);
 });
 
 test('a variable that the settings name and this shell does not have is pointed out', async (t) => {

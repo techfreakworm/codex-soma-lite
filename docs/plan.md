@@ -193,7 +193,7 @@ flowchart TB
 }
 ```
 
-`deny_read` adds to a built-in list (`lib/config.mjs`); `false` switches the list off, which is an error while any repository has internet or web search on. Per repository, `home` is "open" or "closed" and `read` adds paths for a closed lead (§7). `internet` needs `hosts`, and is refused as a whole for now: one constant in `lib/config.mjs` is the single switch.
+`deny_read` adds to a built-in list (`lib/config.mjs`); `false` switches the list off, which is an error while any repository has internet or web search on. Per repository, `home` is "open" or "closed" and `read` adds paths for a closed lead (§7). `internet` needs `hosts`. Both `internet` and `web_search` are refused for now: one constant in `lib/config.mjs` is the single switch.
 
 Every wait is a key, and fractions are accepted, so tests can shrink them. A repo entry may also override `model` and `effort`.
 
@@ -213,8 +213,8 @@ codex exec [resume <thread_id>] --json --ignore-user-config --ignore-rules \
   --disable sleep_tool --disable unbounded_connection_retries \
   -m <model> -c 'model_reasoning_effort="<effort>"' \
   -c 'approval_policy="never"' -c 'default_permissions="soma"' \
-  -c 'permissions.soma={extends=":workspace",filesystem={":slash_tmp"="read","~/.ssh"="deny",…,"~/.config/git"="read","<gitdir>/index"="write",…,"<common>/objects"="write",…}}' \
-  -c 'shell_environment_policy.set={TMPPREFIX="<root>/leads/<id>/tmp/zsh",GIT_CONFIG_COUNT="3",…}' \
+  -c 'permissions.soma={extends=":workspace",filesystem={":slash_tmp"="read","~/.ssh"="deny",…,"~/.config/git"="read","<gitdir>/index"="write",…,"<common>/objects"="write","<common>/objects/pack"="read",…}}' \
+  -c 'shell_environment_policy.set={TMPPREFIX="<root>/leads/<id>/tmp/zsh",GIT_CONFIG_COUNT="5",…}' \
   -c 'allow_login_shell=false' -c 'agents.enabled=false' \
   -c 'web_search="disabled"' -c 'skills.include_instructions=false' \
   -c 'features.code_mode.direct_only_tool_namespaces=["mcp__codex_soma"]' \
@@ -229,7 +229,8 @@ codex exec [resume <thread_id>] --json --ignore-user-config --ignore-rules \
 | cwd and stdin | cwd = worktree (exec refuses to start outside a git repo); stdin = `/dev/null` (exec reads any piped stdin to the end) |
 | env | only `HOME PATH SHELL USER LOGNAME LANG TERM`, `CODEX_HOME` if set, and `TMPDIR=<root>/leads/<id>/tmp` |
 | `<gitdir>`, `<common>` | asked from git once, right after `git worktree add`, and recorded in `tree.json`; git renames duplicates, so the path is never built. Never asked from the worktree again: a forged answer would also widen the sandbox of the next turn |
-| writable in `<gitdir>` | `index`, `index.lock`, `HEAD.lock`, `logs/HEAD`, `COMMIT_EDITMSG`, `ORIG_HEAD(.lock)`, `AUTO_MERGE(.lock)`, `MERGE_MSG`, `CHERRY_PICK_HEAD(.lock)`, `REVERT_HEAD(.lock)`. Not `HEAD`, so a lead can't leave its branch; not `commondir`, `gitdir`, `config.worktree` or anything new. `git commit <file>` and rebase need more and fail (OFFLINE) |
+| writable in `<gitdir>` | `index(.lock)`, `HEAD.lock`, `logs/HEAD`, `COMMIT_EDITMSG`, `ORIG_HEAD(.lock)`, `AUTO_MERGE(.lock)`, `MERGE_HEAD`, `MERGE_MODE`, `MERGE_MSG(.lock)`, `SQUASH_MSG`, `CHERRY_PICK_HEAD(.lock)`, `REVERT_HEAD(.lock)`: enough to commit, amend, reset, merge, revert and cherry-pick. Not `HEAD`, so a lead can't leave its branch; not `commondir`, `gitdir`, `config.worktree` or anything new. `git commit <file>`, stash and rebase need more and fail (OFFLINE) |
+| writable in `<common>` | `refs/heads/soma/<id>(.lock)`, its log, `objects` without `objects/pack` and `objects/info`, and `lfs` where Git LFS is used. The operator's `git push` takes large files from there |
 | git settings for the lead's shell | `gc.auto=0`, `maintenance.auto=false`, `core.fsmonitor=false`: a lead must not tidy up the operator's repository. `commit.gpgsign=false`, `tag.gpgsign=false`: it can't read the key (§4.5) |
 | permission profile | it replaces `sandbox_mode` and the writable roots, and has to be passed on every resume. What is in it: §7 |
 | internet | `network={enabled=true,mode="limited",domains={"<host>"="allow",…}}`, always with `--enable network_proxy`. Without the proxy codex ignores the list and lets everything out, local sockets included (OFFLINE). `leadArgv` and `orchArgv` refuse to build anything else |
@@ -274,7 +275,7 @@ Slots are held by `running`, `waiting` and `completing`. A runner process exists
 | 4b | COMPLETED or ERROR was filed after the row last moved, by a runner that died before it could act on it: act on it now, without a turn | |
 | 5 | thread recorded: resume with pending messages, or with "you were interrupted". Otherwise start with the task prompt | 4.6 |
 
-Steps 3 and 4 happen only before the first turn. A `setup` that the operator adds later would run scripts that the lead may have changed, outside the sandbox: it is skipped, and the log and `status` say so. After every turn, and before every check, the runner puts the files back that say where git looks. A lead can't write them; this is for the day when that turns out to be wrong.
+Steps 3 and 4 happen only before the first turn. A `setup` that the operator adds later would run scripts that the lead may have changed, outside the sandbox: it is skipped, and the log and `status` say so. After every turn, and before every check, the git folder is put in order. The files that say where git looks are as they were: a lead can't write them, so this is for the day when that turns out to be wrong. Where a lead may write a file there is a file, and not a link, a pipe or a folder: codex starts no sandbox when a writable path goes through a link, and git follows it (OFFLINE). And the folder `refs/heads/soma` exists: git deletes it when it packs the last ref in it, which it does by itself after a fetch, and a lead can't make it again. A file named `_.lock` keeps it there, and goes with the last worktree.
 
 ### 4.4 After each turn: the first matching rule wins
 
@@ -309,9 +310,11 @@ Steps 3 and 4 happen only before the first turn. A `setup` that the operator add
 |---|---|
 | commits | no commit on the branch since `base_sha` |
 | clean tree | `git status --porcelain` prints anything, ignoring files that an earlier verify run of ours created. It runs inside the verify sandbox with the recorded folders, because git starts the filters that a repository's settings name |
-| own branch | the branch ref is a link to another branch. A lead can write its ref file |
-| trailers | `forbid_trailers` is on and a commit since the base has a `Co-Authored-By:` or "Generated with" line, in any case |
+| own branch | the branch ref is a link of git's to another branch (`ref: …`). A lead can write its ref file. A symbolic link never gets here: it was replaced by a branch at the same commit |
+| trailers | `forbid_trailers` is on and a commit of the lead has a `Co-Authored-By:` or "Generated with" line, in any case |
 | verify | the command exits non-zero or times out |
+
+The commits of a lead are those since `base_sha` that are in neither the base branch nor a remote branch. It may merge a newer base branch, and what comes with that is somebody else's: it is not held against the lead, and it is not signed again, which would make copies of it.
 
 The verify command is the task's `verify_hint` (source `task`), else the last HARNESS's `verify_command` (source `lead`), else nothing (source `none`, check skipped).
 
@@ -319,7 +322,7 @@ It runs as `codex sandbox -P soma -c 'permissions.soma={extends=":workspace",fil
 
 | outcome | effect |
 |---|---|
-| pass | the commits are signed if the operator's git signs: each is made again with `git commit-tree -S` from the same files, message, names and dates, in the operator's repository, and the branch moves to them if it still is where it was. If that fails, the task is done and says so. VERIFY, WRITEBACK_OK, `done`; a toast with branch, commits and verify result, batched over `toast_batch_s` |
+| pass | the commits are signed if the operator's git signs: each is made again with `git commit-tree -S` from the same files, message, names and dates, in the operator's repository, and the branch moves to them if it still is where it was. Moving it is the one step that writes files a lead can write too, so it happens inside the sandbox. If that fails, the task is done and says so. VERIFY, WRITEBACK_OK, `done`; a toast with branch, commits and verify result, batched over `toast_batch_s` |
 | first failure | VERIFY, GATE_FAILED `final: false`; a mailbox message of kind `gate` with the exact reasons; row → `running`; runner relaunched |
 | second failure | VERIFY, GATE_FAILED `final: true`, `failed` |
 | the worker dies three times | treated as a final failure with that as the reason |
@@ -526,7 +529,7 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 |---|---|
 | read the operator's files, except what `deny_read` closes. A closed lead: only its own files, its repository, git's settings, the tools on the `PATH`, and what `read` adds | OFFLINE |
 | write its worktree, its git metadata, its own branch and its private `TMPDIR` | OFFLINE |
-| add objects to the repo's shared object store | OFFLINE |
+| add objects to the repo's shared object store, and delete those that git hasn't packed | OFFLINE |
 | run any installed program offline, and call the bus | OFFLINE |
 
 | a lead cannot | evidence |
@@ -534,6 +537,8 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 | write elsewhere in the home folder, `/tmp` or the state root | OFFLINE |
 | move `main` or another `soma/*` branch, or create a branch | OFFLINE, inside a real `codex exec` |
 | change `.git/config`, `.git/hooks`, the files that say where git looks, or `.codex/` in the worktree | OFFLINE |
+| delete or change packed history, or let the repository use objects from elsewhere (`objects/pack`, `objects/info`) | OFFLINE |
+| get out by a link: in the place of a file or folder it may write, or of an `AGENTS.md` that codex reads | OFFLINE |
 | leave its branch, or rebase | OFFLINE |
 | read keys, logins, browser data and the `.env` files of other projects (`deny_read`) | OFFLINE, and tried again before every lead |
 | reach the network. With `internet` on, which is refused for now: only fetch from the listed hosts, and nothing on this machine | OFFLINE |
@@ -560,7 +565,7 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 2. There are two read modes, built by one pure function. *open*, the usual one: everything but `deny_read`. *closed*: `:minimal`, the worktree, the repository's git folder, git's settings, the tools on the `PATH`, `read`, and still nothing that is denied. Internet and web search always mean closed.
 3. For `<x>/bin` on the `PATH`, `<x>` is opened, but in the home only if it is a toolchain, with `lib`, `libexec` or `include` next to `bin`. Other tools keep logins next to their programs, so only `bin` is opened there.
 4. A network exists only with the proxy, the limited mode and named hosts. No command line can be built without them.
-5. Because codex says nothing about a rule it ignores, the effect is tried: before each lead starts, inside `codex sandbox` with the same limits, the denied paths, a marker file that always exists, and for a closed lead a file that no rule mentions. If one of them opens, the lead does not start. `doctor` does the same.
+5. Because codex says nothing about a rule it ignores, the effect is tried: before each lead starts, inside `codex sandbox` with the profile of that lead, the denied paths, a marker file that always exists, and for a closed lead a file that no rule mentions. If one of them opens, the lead does not start. `doctor` does the same.
 6. Our own checks run with the lead's limits and never with a network.
 
 **Leftover processes.** After a crash, and when a lead leaves, programs without a parent that work in its worktree are ended. Never an app bundle, never tmux, never anything above ourselves, and only what was started while that runner lived. The lead's log names pid, program and folder of each.
@@ -571,8 +576,8 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 |---|---|
 | A secret that is not in `deny_read` can be read, and whatever a lead reads goes to the model provider | the list covers the usual places and can be extended; no credentials in the lead's env |
 | With internet on, a page or a package can try to steer the lead | the lead is then always closed, hosts are named and can only be fetched from, web search is a separate switch, and nothing is pushed or merged |
-| With internet on, a lead could try to get a stored login from the macOS keychain | **open**: internet is refused until that is measured |
-| All leads write one object store | accepted. It holds data only; a clone per lead would remove it |
+| With internet or web search on, a lead could try to get a stored login from the macOS keychain and give it away | **open**: both are refused until that is measured |
+| All leads write one object store. One that means harm could delete what git hasn't packed yet, usually the latest commits | packed history is locked, and git packs by itself from time to time. A clone per lead would remove the rest |
 | A lead changes where git finds a repository's settings, and git, codex or we run its programs outside the sandbox | closed: it can't write those files (contract tests K2, K15), our commands use recorded folders, `status` runs inside the sandbox, and the files are put back after every turn (`escape.test.mjs`) |
 | The operator runs git or an editor inside a lead's worktree | the RUNBOOK says not to, and `codex-soma clean` replaces `git worktree remove` |
 | Moving another lead's branch | closed by D2, no rename needed; contract test K2 keeps it closed |
@@ -625,8 +630,8 @@ Facts = { head, ahead, dirty: string[], signed, trailers: string[] }
 | module | exports | errors and rules |
 |---|---|---|
 | codex | `tomlString(s)`, `tomlValue(v)`, `isThreadId(id)`, `leadArgv({threadId, prompt, model, effort, profile, webSearch, tmp, instructions, bus: {node, script, env}})`, `orchArgv(…)`, `leadEnv(env, {tmp})`, `plain(text)`, `parseEvent(line)`, `renderEvent(event)`, `classifyFailure({exitCode, signal, failedMessage, stderr, sawThread, rate, now, fallbackMs}) → {class, message, until?}` or null, `run(file, args, {cwd, env, timeoutMs, group, logFd}) → {code, signal, stdout, stderr, timedOut}`, `runCodex({argv, env, cwd, turnsFile, stderrFile, onEvent, graceMs, deps}) → {pid, done, stop(reason)}`, `descendants(pid, deps)`, `orphansIn(dir, {since, until}, deps)`, `sweep(recorded, deps)`, `endLeftovers({known, dir, since, until}, deps) → [{pid, program, cwd}]` | `E_THREAD_ID` for a stored id that is not a UUID. `tomlString` is `JSON.stringify` plus escapes for DEL and lone surrogates. `run` never rejects; `code` is null when the command did not end by itself. `stop()` follows 4.4. No bypass flag can be produced |
-| sandbox | `limitsOf(home, config, repo, {env, common}) → Limits`, `profileOf(limits, {writable, locked, readOnly})` (pure), `toolFolders(PATH, home)`, `runSandboxed(argv, {dir, tmp, env, limits, more, timeoutMs})`, `stillReadable(limits, {dir, tmp, env}) → paths` | `Limits = {closed, denied, git, readable, hosts, webSearch, unmentioned}`. `E_SANDBOX` when the sandbox didn't come to an end of its own, `E_PROFILE` for a network that is not allowed |
-| worktree | `prepare({repo, repoKey, id, base, home, begun, onBegin}) → Tree`, `recordTree(home, id, tree)`, `readTree(home, id)`, `restoreGitFolder(tree) → names`, `writableRoots(tree)`, `lockedFiles(tree)`, `dirtyFiles(tree, {tmp, env, limits} or {untouched: true})`, `runSetup({tree, command, log, timeoutMs, env}) → {ok}` or `{ok:false, reason, files, exit_code}`, `branchFacts(tree, {tmp, env, limits}) → Facts`, `signCommits(tree, head) → head`, `discard(tree, {alsoBranch, force})` | `Tree = {dir, branch, base, base_sha, gitdir, common, files}`. `E_NOT_A_REPO`, `E_BRANCH_EXISTS`, `E_REF_FORMAT`, `E_BASE_MISSING`, `E_DIR_EXISTS`, `E_GIT`, `E_TREE`, `E_BRANCH_FORGED`, `E_NOT_MERGED`, `E_SIGN`. Under a per-repo lock; no fetch in P0. After a lead has worked, nothing here asks the worktree where git's folders are, and git looks at its files only inside the sandbox. `Facts` also has `on_branch`, `plain`, `wants_signature` and `sign_error` |
+| sandbox | `limitsOf(home, config, repo, {env, common}) → Limits`, `profileOf(limits, {writable, locked, readOnly})` (pure), `toolFolders(PATH, home)`, `runSandboxed(argv, {dir, tmp, env, limits, writable, locked, more, timeoutMs})`, `stillReadable(limits, {dir, tmp, env, writable, locked}) → paths`, `errorIn(stderr)` | `Limits = {closed, denied, git, readable, hosts, webSearch, unmentioned}`. `E_SANDBOX` when the sandbox didn't come to an end of its own, `E_PROFILE` for a network that is not allowed |
+| worktree | `prepare({repo, repoKey, id, base, home, begun, onBegin}) → Tree`, `recordTree(home, id, tree)`, `readTree(home, id)`, `restoreGitFolder(tree) → names`, `writableRoots(tree)`, `lockedFiles(tree)`, `dirtyFiles(tree, {tmp, env, limits} or {untouched: true})`, `runSetup({tree, command, log, timeoutMs, env}) → {ok}` or `{ok:false, reason, files, exit_code}`, `branchFacts(tree, {tmp, env, limits}) → Facts`, `signCommits(tree, head, {tmp, env, limits}) → head`, `discard(tree, {alsoBranch, force})` | `Tree = {dir, branch, base, base_sha, gitdir, common, files}`. `E_NOT_A_REPO`, `E_BRANCH_EXISTS`, `E_REF_FORMAT`, `E_BASE_MISSING`, `E_DIR_EXISTS`, `E_GIT`, `E_TREE`, `E_BRANCH_FORGED`, `E_NOT_MERGED`, `E_SIGN`. Under a per-repo lock; no fetch in P0. After a lead has worked, nothing here asks the worktree where git's folders are, and git looks at its files only inside the sandbox. `Facts` also has `on_branch`, `plain`, `wants_signature` and `sign_error` |
 | verify | `resolveVerify(row) → {command, source}`, `runVerify({dir, command, tmp, timeoutMs, env, deps}) → {status, exit_code, secs, tail}`, `judgeGate({branch, facts, verify, config, ignore}) → {pass, reasons}` (pure), `isAbout(row, gate)`, `runGate({home, id, env, deps})` (the worker) | status is `pass`, `fail`, `timeout` or `none`. All reasons together fit into one mailbox message |
 | tmux | `serviceEnv(env, {home, socket})`, `createTmux({socket or socketPath, run}) → {list(), kill(name), newSession({name, cwd, env, argv, log}), sendLine(pane, text), paneTty(pane), screen(pane), capture(name, lines), attachArgv(name)}` | never the default socket. `list()` returns `null` when unreadable, which is not "empty". Exact `=name` targets; text and Enter are separate calls; read everything back |
 | agent | `BUS`, `agentDeps`, `createOnce(file, value)`, `stopReason(file)`, `Agent`, `alone(make, {files, deps})` | what the two runners share: one codex thread, run turn by turn, watched, metered and stopped |

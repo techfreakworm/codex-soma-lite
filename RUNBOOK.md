@@ -112,6 +112,9 @@ run git, an editor or anything else in there: those are the lead's files, and yo
 lead stops, background programs that were started in its worktree are ended, because nobody else would ever do it. Apps are
 spared, and `logs/<id>.log` names every program that was ended.
 
+If the base branch moves on while a lead works, that is fine. You can have it merge: `codex-soma send ID "Merge main into
+your branch and solve the conflicts"`. The checks look only at the lead's own commits.
+
 Merge the branch however you like. Then clean up:
 
 ```sh
@@ -188,9 +191,9 @@ No new lead starts while 95 % of the account's five-hour or weekly limit is used
 
 ### Internet
 
-Leads have no network, and for now that can't be changed: `"internet": true` is refused, also by `codex-soma doctor`. It
-isn't proven yet that a lead with internet can't get at passwords in the macOS keychain, a stored GitHub login for
-example. Everything else is ready:
+Leads have no network and no web search, and for now that can't be changed: `"internet": true` and `"web_search": true` are
+refused, also by `codex-soma doctor`. It isn't proven yet that a lead can't get at passwords in the macOS keychain, a stored
+GitHub login for example, and with a way out it could give them away. Everything else is ready:
 
 ```json
 "app": { "path": "/Users/me/app", "internet": true, "hosts": ["registry.npmjs.org", "files.pythonhosted.org"] }
@@ -199,9 +202,9 @@ example. Everything else is ready:
 - Hosts have to be named; there is no way to allow all of them. A lead can fetch from them, but not send anything.
   Programs on your machine and in your local network stay out of reach.
 - With internet a lead can read only its own files, its repository, git's settings and the tools on your `PATH`. What else
-  it needs goes into `"read": ["~/data/models"]`. You can choose the same for a repository without internet:
-  `"home": "closed"`.
-- `"web_search": true` is a switch of its own, and works today. It closes the home in the same way.
+  it needs goes into `"read": ["~/data/models"]`. That includes an `AGENTS.md` that is only a link to a file outside the
+  repository. You can choose the same for a repository without internet: `"home": "closed"`.
+- `"web_search": true` is a switch of its own. It closes the home in the same way.
 
 Until then, and often anyway, a `setup` command is enough: it runs outside the sandbox and has your network.
 

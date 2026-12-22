@@ -75,12 +75,14 @@ Its shell commands run in Codex's own sandbox:
 
 - It can write to its worktree, its own branch and a private temp folder. It can't touch other branches, your git
   settings or the fleet's own state.
+- Its commits go into your repository. Packed history is locked there, but a lead gone wrong could delete objects that git
+  hasn't packed yet. Your latest commits are only safe once they are also somewhere else, as always.
 - It can't read your keys and logins: `~/.ssh`, `~/.aws`, `~/.config`, `~/.codex`, keychains, browser data, the `.env`
   files of other projects and more. You can add to that list. Before a lead starts, the runner tries whether these files
   really can't be opened.
 - It **can read** your other files, and what it reads goes to the model provider.
-- It has no network. Internet for a repository is prepared but still locked: it isn't proven yet that a lead with internet
-  can't get at passwords in the macOS keychain. The RUNBOOK says what it will look like.
+- It has no network and no web search. Both are prepared but still locked: it isn't proven yet that a lead can't get at
+  passwords in the macOS keychain, and with a way out it could give them away. The RUNBOOK says what it will look like.
 - It can't push. Its commits are signed with your key only after your checks have passed.
 - Your `setup` command runs outside the sandbox, before the lead's first turn. Only you can set it.
 

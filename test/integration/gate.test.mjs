@@ -98,7 +98,7 @@ test('an old verdict says nothing about newer commits', needsTmux, async (t) => 
   });
   await fleet.enqueue({ id: 'a', verify_hint: 'sleep 1; test ! -f bad.txt' });
   await fleet.up();
-  await waitFor(() => fleet.codex.invocations({ command: 'sandbox' }).length === 1, { timeout: 30_000, what: () => `the check to start\n${fleet.describe()}` });
+  await waitFor(() => fleet.checks().length === 1, { timeout: 30_000, what: () => `the check to start\n${fleet.describe()}` });
   await fleet.cli(['down']); // nobody acts on the verdict
   await waitFor(() => JSON.parse(fs.readFileSync(fleet.file('leads/a/gate.json'), 'utf8')).pass === true, { what: 'the check to pass' });
   await fleet.cli(['kill', 'a', 'one more thing']);

@@ -42,7 +42,7 @@ test('the guard refuses the operator\'s real folders, however they are spelled',
 });
 
 test('the guard refuses the sockets of real fleets and tmux\'s default', () => {
-  for (const name of ['soma', 'soma_other', 'codex_soma', 'default', '', undefined, '/tmp/tmux-1/x']) {
+  for (const name of ['soma', 'codex_soma', 'default', 'anything-else', '', undefined, '/tmp/tmux-1/cslt-x', 'cslt-/x']) {
     assert.throws(() => assertSafeSocket(name), /test guard/, String(name));
   }
   assert.match(uniqueSocket(), /^cslt-/);

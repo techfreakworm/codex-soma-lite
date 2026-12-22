@@ -9,8 +9,12 @@ import { createFleet } from '../integration/support.mjs';
 
 export const STUB_BUS = path.join(PACKAGE_ROOT, 'test/fixtures/stub-bus.mjs');
 
-/** The release these tests were measured against. Others may differ in ways that make a failure meaningless. */
+/**
+ * The release these tests were measured against. Others may differ, so a failure there may only mean that something has
+ * changed. To see what, run them on whatever is installed with CODEX_SOMA_ANY_CODEX=1.
+ */
 const TESTED = '0.174.';
+const anyCodex = process.env.CODEX_SOMA_ANY_CODEX === '1';
 
 const which = spawnSync('/bin/sh', ['-c', 'command -v codex'], { encoding: 'utf8' }).stdout.trim();
 const version = which ? spawnSync(which, ['--version'], { encoding: 'utf8' }).stdout.trim() : '';
@@ -18,9 +22,10 @@ const version = which ? spawnSync(which, ['--version'], { encoding: 'utf8' }).st
 export const CODEX = which;
 /** For `test(name, needsCodex, fn)`. */
 export const needsCodex = {
-  skip: !which ? 'codex is not installed' : !version.includes(TESTED) && `${version} is not ${TESTED}x: re-measure before trusting these tests`,
+  skip: !which ? 'codex is not installed' : !anyCodex && !version.includes(TESTED) && `${version} is not ${TESTED}x, for which these tests were written. CODEX_SOMA_ANY_CODEX=1 runs them anyway`,
 };
 if (needsCodex.skip) console.error(`contract tests skipped: ${needsCodex.skip}`);
+else if (!version.includes(TESTED)) console.error(`contract tests on ${version}, not ${TESTED}x: a failure shows what has changed`);
 
 /**
  * Starts `bin` and collects what it prints: {child, pid, events, stdout, stderr, code, signal, ms} plus `ended`, a

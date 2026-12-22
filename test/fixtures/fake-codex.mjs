@@ -24,6 +24,7 @@
 //   { fail: kind or text }      end the turn the way Codex does when the provider fails; see FAILURES
 //   { exit: code }  { kill: signal }   die without finishing the turn
 //   { deaf: true }              ignore SIGINT from now on
+//   { breakBus: true }          the bus dies; Codex does not start it again in the same turn
 // Every step that is a model reply (tool, sh, write, commit, say) costs one model request, as in Codex.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -612,6 +613,10 @@ class Turn {
       return undefined;
     }
     if (step.fail) return this.fail(step.fail);
+    if (step.breakBus) {
+      for (const server of this.servers) server.child.kill('SIGKILL');
+      return Promise.all(this.servers.map((server) => server.failed));
+    }
     if (step.deaf) {
       process.removeAllListeners('SIGINT');
       process.on('SIGINT', () => log('ignored', { signal: 'SIGINT' }));

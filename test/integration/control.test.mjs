@@ -60,7 +60,7 @@ test('a message reaches a working lead with its next bus reply, once', needsTmux
   });
   await fleet.enqueue('a');
   await fleet.up();
-  await fleet.event('HARNESS', 'a');
+  await fleet.called('a', 2); // the bus writes the event first and collects messages for the reply after that
   await fleet.cli(['send', 'a', 'use the blue one']);
   await fleet.cli(['send', 'a', 'and be quick']);
   fleet.codex.release('sent');
@@ -74,7 +74,7 @@ test('a message to a lead that made no more bus calls resumes it', needsTmux, as
   const fleet = createFleet(t, { leads: { a: [[started, harness(), { hold: 'sent' }, { say: 'I will continue next' }], [change('a'), completed()]] } });
   await fleet.enqueue('a');
   await fleet.up();
-  await fleet.event('HARNESS', 'a');
+  await fleet.called('a', 2); // the bus writes the event first and collects messages for the reply after that
   await fleet.cli(['send', 'a', 'use the blue one']);
   fleet.codex.release('sent');
   await fleet.until('a', 'done');
@@ -101,6 +101,20 @@ test('a lead that ends its turns without a report is nudged, then parked as stal
   const [, , , last] = fleet.codex.invocations({ lead: 'a' });
   assert.ok(last.prompt.includes('please finish'));
   assert.equal(last.session, runs[0].thread);
+});
+
+test('a lead whose bus died is nudged, and the next turn has a new one', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    leads: { a: [[started, harness(), { breakBus: true }, change('a'), completed(), { say: 'I could not report' }], [completed()]] },
+  });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'done');
+  const [, , lost, filed] = fleet.codex.toolCalls('a', 'soma_report');
+  assert.match(lost.error, /Transport closed/);
+  assert.equal(filed.reply.ok, true);
+  assert.equal(fleet.codex.invocations({ lead: 'a' }).length, 2);
+  assert.equal(fleet.events('COMPLETED', 'a').length, 1);
 });
 
 test('a progress report starts the count of nudges again', needsTmux, async (t) => {

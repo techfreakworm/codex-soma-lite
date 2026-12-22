@@ -8,7 +8,7 @@
 //   const repo = createRepo(world, { files: { 'a.txt': 'a\n' } });
 //
 //   CODEX_SOMA_TEST_KEEP=1   keep the worlds and print where they are
-//   CODEX_SOMA_TEST_TMP=DIR  create them under DIR
+//   CODEX_SOMA_TEST_TMP=DIR  create them under DIR instead of the system's temp folder
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -27,7 +27,8 @@ export const REAL_HOME = os.userInfo().homedir;
 
 const ORIGINAL_PATH = process.env.PATH ?? '/usr/bin:/bin';
 const FORBIDDEN_DIRS = ['.codex-soma', '.codex', '.soma'].map((name) => path.join(REAL_HOME, name));
-const FORBIDDEN_SOCKETS = new Set(['soma', 'soma_other', 'codex_soma', 'default', '']);
+/** Every throwaway tmux socket starts like this. Real fleets and people's own servers have other names. */
+const SOCKET_PREFIX = 'cslt-';
 
 // ---------------------------------------------------------------------------------------------------------------- guard
 
@@ -68,9 +69,9 @@ export function assertSafePath(target, name = 'path') {
   return target;
 }
 
-/** Throws if `name` is the tmux socket of a real fleet, or tmux's default one. */
+/** Throws unless `name` is a throwaway tmux socket: not that of a real fleet, and not tmux's default one. */
 export function assertSafeSocket(name) {
-  if (typeof name !== 'string' || FORBIDDEN_SOCKETS.has(name) || name.includes('/')) {
+  if (typeof name !== 'string' || !name.startsWith(SOCKET_PREFIX) || name.includes('/')) {
     throw new Error(`test guard: ${JSON.stringify(name)} is not a throwaway tmux socket`);
   }
   return name;
@@ -101,7 +102,7 @@ const assertOwnSocket = (socket) => {
 
 /** A tmux socket name no other test and no real fleet uses. */
 export function uniqueSocket() {
-  const name = assertSafeSocket(`cslt-${process.pid}-${randomBytes(4).toString('hex')}`);
+  const name = assertSafeSocket(`${SOCKET_PREFIX}${process.pid}-${randomBytes(4).toString('hex')}`);
   ownSockets.add(name);
   return name;
 }
@@ -147,10 +148,7 @@ export function isAlive(pid) {
 // -------------------------------------------------------------------------------------------------------------- worlds
 
 function scratchBase() {
-  // The operator keeps throwaway files in <scratch>; other machines get the system's temp folder.
-  const preferred = path.join(REAL_HOME, 'scratch');
-  const base = process.env.CODEX_SOMA_TEST_TMP
-    ?? (fs.existsSync(preferred) ? path.join(preferred, 'codex-soma-lite') : path.join(os.tmpdir(), 'codex-soma-lite'));
+  const base = process.env.CODEX_SOMA_TEST_TMP ?? path.join(os.tmpdir(), 'codex-soma-lite');
   fs.mkdirSync(base, { recursive: true });
   return fs.realpathSync(base);
 }

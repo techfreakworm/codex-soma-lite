@@ -117,20 +117,32 @@ test('codex is started exactly as docs/plan.md §4.1 and §4.5 say', needsTmux, 
     };
     for (const run of [start, resume]) {
       assert.deepEqual(flags(run.argv), [
-        '--disable apps', '--disable goals', '--disable image_generation', '--disable plugins', '--disable unbounded_connection_retries',
+        '--disable apps', '--disable goals', '--disable image_generation', '--disable plugins', '--disable sleep_tool', '--disable unbounded_connection_retries',
         '--ignore-rules', '--ignore-user-config', '--json', '-m gpt-6-luna',
       ]);
       const { developer_instructions: _, features, ...config } = run.config;
+      assert.deepEqual(features.code_mode, { direct_only_tool_namespaces: ['mcp__codex_soma'] });
+      // Single files, because whoever can write the folder can tell git to take its settings from elsewhere.
+      const inGitdir = [
+        'index', 'index.lock', 'HEAD.lock', 'logs/HEAD', 'COMMIT_EDITMSG', 'ORIG_HEAD', 'ORIG_HEAD.lock', 'AUTO_MERGE', 'AUTO_MERGE.lock', 'MERGE_MSG',
+        'CHERRY_PICK_HEAD', 'CHERRY_PICK_HEAD.lock', 'REVERT_HEAD', 'REVERT_HEAD.lock',
+      ];
       assert.deepEqual(config, {
         model_reasoning_effort: 'low', sandbox_mode: 'workspace-write', approval_policy: 'never',
         sandbox_workspace_write: {
           writable_roots: [
-            gitdir, `${common}/objects`, `${common}/refs/heads/soma/a`, `${common}/refs/heads/soma/a.lock`, `${common}/logs/refs/heads/soma/a`,
+            ...inGitdir.map((name) => `${gitdir}/${name}`), `${common}/objects`, `${common}/refs/heads/soma/a`, `${common}/refs/heads/soma/a.lock`, `${common}/logs/refs/heads/soma/a`,
           ],
           exclude_slash_tmp: true,
         },
-        shell_environment_policy: { set: { TMPPREFIX: `${tmp}/zsh` } },
+        shell_environment_policy: {
+          set: {
+            TMPPREFIX: `${tmp}/zsh`, GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'gc.auto', GIT_CONFIG_VALUE_0: '0',
+            GIT_CONFIG_KEY_1: 'maintenance.auto', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'core.fsmonitor', GIT_CONFIG_VALUE_2: 'false',
+          },
+        },
         allow_login_shell: false, agents: { enabled: false }, web_search: 'disabled', skills: { include_instructions: false },
+        tools: { experimental_request_user_input: { enabled: false } },
         mcp_servers: {
           codex_soma: {
             command: process.execPath, args: [BUS],
@@ -174,9 +186,11 @@ test('codex is started exactly as docs/plan.md §4.1 and §4.5 say', needsTmux, 
     assert.match(resume.prompt, new RegExp(`ANSWER to question ${payload.question_id}: call it a`));
   });
 
-  await t.test('verify runs in the sandbox profile of the plan', () => {
-    const [verify, ...others] = fleet.codex.invocations({ command: 'sandbox' });
+  await t.test('verify runs in the sandbox profile of the plan, and so does git status once a lead has worked', () => {
+    const [verify, ...others] = fleet.checks();
     assert.deepEqual(others, []);
+    const rest = fleet.codex.invocations({ command: 'sandbox' }).filter((each) => each.pid !== verify.pid);
+    assert.ok(rest.length > 0 && rest.every((each) => each.run[0] === 'git' && each.run.includes('status')), JSON.stringify(rest.map((each) => each.run)));
     assert.deepEqual(verify.argv.slice(0, -1), [
       'sandbox', '-P', 'somaverify', '-c', 'permissions.somaverify={extends=":workspace",filesystem={":slash_tmp"="read"}}',
       '-C', worktree, '--', '/bin/sh', '-c',

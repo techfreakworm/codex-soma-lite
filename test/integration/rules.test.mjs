@@ -30,6 +30,12 @@ test('nothing has to be installed', () => {
   assert.deepEqual(imports.filter(([, target]) => !target.startsWith('node:') && !target.startsWith('.')), []);
 });
 
-test('no path of the operator\'s machine and no other fleet\'s name is built in', () => {
-  assert.deepEqual(offenders(/\/Users\/|\/home\/\w|\.soma\b(?!-)|soma_other/), []);
+test('nothing in the repository names a person\'s folders', () => {
+  assert.deepEqual(offenders(/\/Users\/|\/home\/\w|\.soma\b(?!-)/), []);
+  const files = fs.globSync('{*.md,docs/**/*.md,prompts/*,test/**/*.mjs}', { cwd: PACKAGE_ROOT }).filter((name) => name !== 'test/integration/rules.test.mjs');
+  const named = files.flatMap((name) => fs.readFileSync(path.join(PACKAGE_ROOT, name), 'utf8').split('\n').flatMap((line, i) => {
+    const found = line.match(/(\/Users|\/home|C:\\Users)[/\\](?!me\b|op\b|x\b|…|\.\.\.|<)[\w.-]+/);
+    return found ? [`${name}:${i + 1}: ${found[0]}`] : [];
+  }));
+  assert.deepEqual(named, [], 'use /Users/me in examples');
 });

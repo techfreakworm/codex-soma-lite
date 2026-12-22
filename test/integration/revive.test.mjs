@@ -133,7 +133,7 @@ test('a message taken by a turn that then crashed is delivered again', needsTmux
   });
   await fleet.enqueue('a');
   await fleet.up();
-  await fleet.event('HARNESS', 'a');
+  await fleet.called('a', 2);
   await fleet.cli(['send', 'a', 'use the blue one']);
   fleet.codex.release('sent');
   await fleet.until('a', 'done');

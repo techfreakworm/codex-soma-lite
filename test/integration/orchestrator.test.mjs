@@ -121,8 +121,9 @@ test('a veto reaches the lead with its next bus reply', needsTmux, async (t) => 
   assert.ok(turnsOf(fleet)[1].prompt.includes('HARNESS'));
   fleet.codex.release('vetoed');
   await fleet.until('a', 'done');
-  const [{ reply }] = fleet.codex.toolCalls('a', 'soma_checkpoint');
-  assert.ok(reply.messages.some((message) => message.text.startsWith('Take H2 instead')));
+  // With the checkpoint, or already with the reply to HARNESS if the orchestrator was quick.
+  const heardIt = fleet.codex.toolCalls('a').flatMap((call) => call.reply.messages ?? []).filter((message) => message.text.startsWith('Take H2 instead'));
+  assert.ok(heardIt.length >= 1);
   assert.equal(fleet.row('a').harness, 'H2');
 });
 

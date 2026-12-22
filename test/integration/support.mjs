@@ -129,6 +129,9 @@ export function createFleet(t, { leads = {}, script = {}, config = {}, repo: rep
     /** Waits until no process of this fleet matches. */
     ended: (pattern) => waitFor(() => fleet.processes(pattern).length === 0, { timeout: 15_000, what: () => `these to end: ${JSON.stringify(fleet.processes(pattern).map(({ command }) => command.slice(0, 160)))}` }),
 
+    /** Waits until a lead has the replies of its first `n` bus calls. */
+    called: (id, n) => waitFor(() => codex.toolCalls(id).length >= n, { timeout: 30_000, what: () => `${n} bus calls of ${id}\n${fleet.describe()}` }),
+
     runner: (id) => JSON.parse(fs.readFileSync(file('leads', id, 'runner.json'), 'utf8')),
     usage: (id) => JSON.parse(fs.readFileSync(file('leads', id, 'usage.json'), 'utf8')),
     worktree: (id) => file('worktrees/app', id),
@@ -140,6 +143,9 @@ export function createFleet(t, { leads = {}, script = {}, config = {}, repo: rep
       const { stdout } = tmux(world.socket, 'list-panes', '-a', '-F', '#{session_name} #{pane_dead}');
       return stdout.split('\n').filter((line) => line.endsWith(' 0')).map((line) => line.split(' ')[0]).sort();
     },
+
+    /** The verify commands that ran in the sandbox. Our own `git status` runs there too. */
+    checks: () => codex.invocations({ command: 'sandbox' }).filter((entry) => entry.run[0] === '/bin/sh'),
 
     /**
      * Processes of this fleet whose command line matches, the commands of a lead included if they are ours or node's.

@@ -34,7 +34,7 @@ function scene(t, ids, settings = {}) {
     isAlive: (pid) => pid === process.pid || s.alive.has(pid), pidStart: (pid) => (pid === process.pid ? 1 : s.alive.get(pid) ?? null),
     tmux: { list: async () => s.sessions, capture: async (name) => `last words of ${name}` },
     launchRunner: async (id) => { s.launched.push(id); }, startGate: async (id) => { s.gates.push(id); },
-    sweep: async (list) => { s.swept.push(...list.map(({ pid }) => pid)); return []; },
+    endLeftovers: async ({ known, dir }) => { s.swept.push(...known.map(({ pid }) => pid)); s.searched = dir; return []; },
     toast: async (toast) => { s.toasts.push(toast); return true; }, wake: async (call) => { s.wakes.push(call.text); return s.wakeResult; },
   };
   s.tick = async (after = 0) => { s.now += after; const result = await tick(s.deps); assert.deepEqual(result.errors, []); return result; };
@@ -215,6 +215,14 @@ test('checks that cannot be run are tried three times', async (t) => {
   await s.tick(MIN);
   assert.equal(s.row('a').status, 'failed');
   assert.match(s.events().find(([type]) => type === 'GATE_FAILED')[2].reasons[0], /git broke/);
+});
+
+test('a worker that was killed leaves its sandbox behind, which is ended before the next one starts', async (t) => {
+  const s = completing(t);
+  s.set('a', 'completing', { worktree: '/w/a' });
+  s.verdict({ state: 'running', pid: 300, start: 5000 });
+  await s.tick();
+  assert.deepEqual([s.swept, s.searched, s.gates], [[300], '/w/a', ['a']]);
 });
 
 test('a lead that starts again is checked again, whatever an earlier check said', async (t) => {

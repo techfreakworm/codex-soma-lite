@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isAlive, waitFor, world } from '../helpers.mjs';
+import { createWorld, isAlive, needsTmux, sleep, waitFor, world } from '../helpers.mjs';
 import {
-  classifyFailure, descendants, isThreadId, leadArgv, leadEnv, orchArgv, parseEvent, renderEvent, run, runCodex, sweep, tomlString,
-  tomlValue,
+  classifyFailure, descendants, endLeftovers, isThreadId, leadArgv, leadEnv, orchArgv, orphansIn, parseEvent, renderEvent, run, runCodex,
+  sweep, tomlString, tomlValue,
 } from '../../lib/codex.mjs';
 
 const THREAD = '019a0000-000a-7000-8000-00000000000a';
@@ -212,6 +213,39 @@ test('sweep spares a pid that now belongs to another process', async () => {
   const deps = { ps: async () => '', pidStart: (pid) => ({ 5: 1000, 6: 900_000 })[pid] ?? null, kill: (pid) => killed.push(pid) };
   assert.deepEqual(await sweep([{ pid: 5, start: 1000 }, { pid: 6, start: 1000 }, { pid: 7, start: 1000 }], deps), [5]);
   assert.deepEqual(killed, [5]);
+});
+
+test('orphans are found by the folder they work in, and only the lead\'s own', needsTmux, async (t) => {
+  const w = createWorld({ t, label: 'orphans' });
+  const tree = path.join(w.dir, 'tree');
+  const elsewhere = path.join(w.dir, 'tree-2');
+  for (const dir of [path.join(tree, 'sub'), elsewhere]) fs.mkdirSync(dir, { recursive: true });
+  /** Start `sleep` in `cwd` from a process that is gone a moment later, as codex is after a crash. */
+  const orphan = async (cwd) => {
+    const code = `const c = require('node:child_process').spawn('sleep', ['60'], { cwd: ${JSON.stringify(cwd)}, detached: true, stdio: 'ignore' }); console.log(c.pid); c.unref();`;
+    const pid = Number((await run(process.execPath, ['-e', code], { env: w.env })).stdout);
+    t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* it is gone */ } });
+    return pid;
+  };
+  const early = await orphan(tree);
+  await sleep(2100); // process start times are whole seconds
+  const since = Date.now();
+  const [top, sub] = [await orphan(tree), await orphan(path.join(tree, 'sub'))];
+  await orphan(elsewhere);
+  const child = spawn('sleep', ['60'], { cwd: tree });
+  t.after(() => child.kill('SIGKILL'));
+  // Somebody ran `codex-soma up` while standing in the worktree. This server has no parent either.
+  await run('tmux', ['-L', w.socket, 'new-session', '-d', '-s', 'x', 'sleep 60'], { cwd: tree, env: w.env });
+
+  const found = async (range) => (await orphansIn(tree, range)).map(({ pid }) => pid).sort();
+  assert.deepEqual(await found({ since, until: Date.now() }), [top, sub].sort(), 'not a child of somebody, not one in another folder, not tmux');
+  assert.deepEqual(await found({ since: 0, until: since - 2000 }), [early], 'and only what was started in that time');
+  assert.deepEqual(await found({ since: 0, until: 1 }), []);
+
+  await endLeftovers({ dir: tree, since, until: Date.now(), known: [] });
+  await waitFor(() => !isAlive(top) && !isAlive(sub), { what: 'both to end' });
+  assert.ok(isAlive(early) && isAlive(child.pid));
+  assert.equal((await run('tmux', ['-L', w.socket, 'has-session', '-t', 'x'], { env: w.env })).code, 0);
 });
 
 test('run returns what a command printed, and never throws', async () => {

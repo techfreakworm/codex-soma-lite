@@ -32,7 +32,7 @@ test('six leads that start together in one repo do not get in each other\'s way'
   const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
   const talk = Array.from({ length: 5 }, (_, i) => ({ tool: 'soma_checkpoint', args: { note: `step ${i}` } }));
   const fleet = createFleet(t, {
-    config: { max_leads: 6, tick_ms: 10, meter_interval_s: 0.05 },
+    config: { max_leads: 6, tick_ms: 1, meter_interval_s: 0.05 },
     leads: Object.fromEntries(ids.map((id) => [id, [[started, harness(), ...talk, change(id), completed()]]])),
   });
   await fleet.enqueue(...ids);

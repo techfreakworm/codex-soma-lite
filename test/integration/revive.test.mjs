@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { isAlive, needsTmux, waitFor } from '../helpers.mjs';
+import { getRow, transition, updateFleet } from '../../lib/fleet.mjs';
+import { defaultDeps, tick } from '../../lib/watchdog.mjs';
 import { ask, change, completed, createFleet, gone, harness, report, started } from './support.mjs';
 
 test('a runner killed in the middle of a turn comes back after the cooldown, on the same thread', needsTmux, async (t) => {
@@ -92,6 +94,33 @@ test('a runner that dies while its lead waits for an answer comes back without u
   assert.equal(row.attempts, 0);
   assert.equal(fleet.codex.invocations({ lead: 'a' }).length, 2);
 });
+
+for (const attempts of [0, 3]) {
+  test(`a lead that finishes while the watchdog looks is not reported dead, after ${attempts} earlier deaths`, needsTmux, async (t) => {
+    const fleet = createFleet(t);
+    await fleet.enqueue('a');
+    const { home, env } = { home: fleet.world.home, env: fleet.world.env };
+    const move = (status, patch) => updateFleet(home, (all) => transition(getRow(all, 'a'), status, { now: Date.now(), patch }));
+    move('running', { launched_at: Date.now() - 600_000, attempts });
+    fs.mkdirSync(fleet.file('leads/a'), { recursive: true });
+    fs.writeFileSync(fleet.file('leads/a/runner.json'), JSON.stringify({ pid: 4_000_000, start: Date.now() - 600_000, phase: 'deciding', children: [] }));
+    let finished = false;
+    await tick({
+      ...defaultDeps({ home, env }), startGate: async () => {}, launchRunner: async () => assert.fail('there is nothing to revive'),
+      isAlive(pid) {
+        // The runner moves its row and exits; the watchdog read the row a moment before that.
+        if (pid === 4_000_000 && !finished) {
+          finished = true;
+          move('completing');
+        }
+        return isAlive(pid) && pid !== 4_000_000;
+      },
+    });
+    assert.ok(finished, 'the watchdog did look at the runner');
+    assert.equal(fleet.row('a').status, 'completing');
+    assert.deepEqual(fleet.events().map((event) => event.type), []);
+  });
+}
 
 test('a message taken by a turn that then crashed is delivered again', needsTmux, async (t) => {
   const fleet = createFleet(t, {

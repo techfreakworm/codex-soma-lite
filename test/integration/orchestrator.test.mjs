@@ -15,6 +15,10 @@ const turns = async (fleet, n) => {
   return turnsOf(fleet);
 };
 
+/** Waits until it knows of an event: from the prompt of a turn, or because it read its inbox during one. */
+const hears = (fleet, type) => waitFor(() => turnsOf(fleet).some((turn) => turn.prompt.includes(type))
+  || fleet.codex.toolCalls('orch', 'soma_inbox').some((call) => call.reply.events.some((event) => event.type === type)), { timeout: 30_000, what: () => `the orchestrator to hear of ${type}\n${fleet.describe()}` });
+
 test('it takes in an instruction, answers a lead and hears that the fleet is done', needsTmux, async (t) => {
   const task = { id: 'a', title: 'Paint it', repo: 'app', brief: 'Pick a colour and commit it.', verify_hint: 'true' };
   const fleet = createFleet(t, {
@@ -27,7 +31,7 @@ test('it takes in an instruction, answers a lead and hears that the fleet is don
   await fleet.cli(['orch', 'Take in the backlog: paint it']);
   await fleet.until('a', 'done', { timeout: 60_000 });
   await fleet.event('FLEET_DRAINED');
-  await waitFor(() => turnsOf(fleet).at(-1).prompt.includes('FLEET_DRAINED'), { timeout: 30_000, what: () => `a turn about FLEET_DRAINED\n${fleet.describe()}` });
+  await hears(fleet, 'FLEET_DRAINED');
 
   const [first, ...rest] = turnsOf(fleet);
   assert.equal(first.command, 'exec');
@@ -89,7 +93,7 @@ test('only urgent events wake it, and those that come together cost one turn', n
 
   fleet.codex.release('fail');
   await Promise.all(['a', 'b', 'c'].map((id) => fleet.until(id, 'failed')));
-  await waitFor(() => turnsOf(fleet).some((turn) => turn.prompt.includes('FLEET_DRAINED')), { timeout: 30_000, what: () => fleet.describe() });
+  await hears(fleet, 'FLEET_DRAINED');
   const about = turnsOf(fleet).slice(1).map((turn) => turn.prompt);
   assert.ok(about.length <= 2, `three errors and the end cost ${about.length} turns`);
   await turns(fleet, turnsOf(fleet).length);

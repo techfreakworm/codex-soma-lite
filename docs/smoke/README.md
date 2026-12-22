@@ -19,7 +19,7 @@ Counted tokens are what a budget counts: new input, output, and a tenth of the c
 - **Settings that weren't the usual ones:** in S1 the second lead could start right after the first instead of 15 s later. In S4
   the watchdog looked every second instead of every five, and started the next runner after 10 s instead of 60. Otherwise the
   two leads would hardly have met, and the command would have been over before anybody came back to it.
-- **Code:** the folders `lib` and `bin` with the git ids `22182211…` and `08aed9fa…`. `git rev-parse HEAD:lib HEAD:bin` prints
+- **Code:** the folders `lib` and `bin` with the git ids `8c7477b1…` and `22182211…`. `git rev-parse HEAD:lib HEAD:bin` prints
   the ids of what you have.
 
 On the pages `<scratch>` stands for the folder of the run, session ids are replaced, and the usage limits of the operator's

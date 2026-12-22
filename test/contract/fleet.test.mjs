@@ -8,7 +8,7 @@ import path from 'node:path';
 import { BUS, isAlive, needsTmux, waitFor } from '../helpers.mjs';
 import { appendEvent } from '../../lib/events.mjs';
 import { openBus } from '../integration/support.mjs';
-import { PROVIDER_ERRORS, callInScript, callTool, run, runEscalated, say, startProvider, toolGroups, toolOutputs } from '../fixtures/fake-provider.mjs';
+import { PROVIDER_ERRORS, callInScript, callTool, run, runEscalated, say, scriptTools, startProvider, toolGroups, toolOutputs } from '../fixtures/fake-provider.mjs';
 import { CODEX, STUB_BUS, askAppServer, needsCodex, opens, outside, overrides, realFleet, rollout, start, threadOf, works } from './support.mjs';
 
 const provider = await startProvider();
@@ -369,6 +369,58 @@ test('a codex that does not know our rules any more starts no lead', needs, asyn
   assert.equal(payload.reason, 'sandbox');
   assert.deepEqual([fleet.argvs().length, fleet.requests().length], [0, 0], 'not a single turn');
 });
+
+test('a model that could search the web and start helpers can do neither as a lead', needs, async (t) => {
+  // Our default model isn't in the list that is built into codex; this one is, and has the same tools. OpenAI's own servers
+  // support the web tool, so the local one has to say that it does too, or codex would never offer it.
+  const offered = async (...flags) => {
+    const fleet = realFleet(t, provider, {
+      config: { lead: { model: 'gpt-6.2-astra', effort: 'high' } }, flags: ['-c', 'model_providers.fake.supports_standalone_web_search=true', ...flags],
+      replies: () => say('hello'),
+    });
+    await fleet.enqueue('a');
+    await fleet.up();
+    await waitFor(() => fleet.requests().length > 0, { ...LONG, what: () => `a request\n${fleet.describe()}` });
+    const [first] = fleet.requests();
+    return { groups: Object.keys(toolGroups(first)).sort(), web: scriptTools(first).filter((name) => name.startsWith('web')), shell: scriptTools(first).includes('exec_command') };
+  };
+  assert.deepEqual(await offered(), { groups: ['functions', 'mcp__codex_soma'], web: [], shell: true });
+  const switchedOn = await offered('-c', 'web_search="live"', '-c', 'agents.enabled=true');
+  assert.deepEqual(switchedOn, { groups: ['collaboration', 'functions', 'mcp__codex_soma'], web: ['web__run'], shell: true }, 'else this test would see nothing');
+});
+
+test('a lead is not stopped for commands without a number, when the model has asked for all of them in one reply', needs, async (t) => {
+  // Codex writes down one number for each reply, and a reply can be a script that runs many commands.
+  const eight = { js: 'for (let i = 0; i < 8; i += 1) await tools.exec_command({cmd: "sleep 0.3"}); text("all eight");' };
+  const fleet = realFleet(t, provider, { config: { blind_after_s: 1, meter_interval_s: 0.1 }, replies: [...begin, eight, eight, commit('a'), done, say('finished')] });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'done', LONG);
+  assert.deepEqual(fleet.events('METER_BLIND'), []);
+});
+
+test('a lead is not stopped while the reply that it works on is still being written', needs, async (t) => {
+  // Codex starts a command as soon as it is asked for, but it writes the number down when the reply has ended.
+  const four = { js: 'await Promise.all([1, 2, 3, 4].map(() => tools.exec_command({cmd: "true"}))); text("all four");', delay: 3500, lasts: 1500 };
+  const fleet = realFleet(t, provider, { config: { blind_after_s: 3, meter_interval_s: 0.1 }, replies: [four, ...begin, commit('a'), done, say('finished')] });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'done', LONG);
+  assert.deepEqual(fleet.events('METER_BLIND'), []);
+});
+
+for (const [what, seen] of [['from the start', 0], ['from some moment on', 4]]) {
+  test(`a lead is stopped when codex writes down no numbers ${what}`, needs, async (t) => {
+    const fleet = realFleet(t, provider, {
+      config: { blind_after_s: 1 },
+      replies: (_, index) => ({ ...([...begin, run('true'), run('true')][index] ?? run('sleep 0.5')), ...(index >= seen && { usage: null }) }),
+    });
+    await fleet.enqueue('a');
+    await fleet.up();
+    assert.equal((await fleet.until('a', 'parked', LONG)).reason, 'unmeasured');
+    await fleet.ended(/ exec .*--json/);
+  });
+}
 
 test('K5: a lead whose bus cannot start fails at once, before any request', needs, async (t) => {
   const fleet = realFleet(t, provider, { replies: [say('never')], flags: ['-c', 'mcp_servers.codex_soma.command="/nonexistent/bus"'] });

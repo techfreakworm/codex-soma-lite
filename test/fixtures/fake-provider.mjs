@@ -13,7 +13,8 @@
 //   { text }            a final assistant message, which ends the turn
 //   { status, body }    an HTTP error
 //   { hang: true }      no answer at all
-// and may add `usage` {input, cached, output}, `rate` {primary, secondary} and `delay` (ms before answering).
+// and may add `usage` {input, cached, output}, or null for a reply without any number, `rate` {primary, secondary}, `delay`
+// (ms before answering) and `lasts` (ms from the call or text to the end of the reply, where its usage is).
 import http from 'node:http';
 import zlib from 'node:zlib';
 
@@ -69,8 +70,8 @@ function rateHeaders(rate) {
   return headers;
 }
 
-function stream(res, name, index, reply) {
-  const usage = { ...DEFAULT_USAGE, ...reply.usage };
+async function stream(res, name, index, reply) {
+  const usage = reply.usage === null ? null : { ...DEFAULT_USAGE, ...reply.usage };
   res.writeHead(200, { 'content-type': 'text/event-stream', ...rateHeaders({ ...DEFAULT_RATE, ...reply.rate }) });
   const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
   const id = `resp_${name}_${index}`;
@@ -85,10 +86,11 @@ function stream(res, name, index, reply) {
   }
   send('response.created', { response: { id } });
   send('response.output_item.done', { output_index: 0, item });
+  if (reply.lasts) await new Promise((resolve) => { setTimeout(resolve, reply.lasts); });
   send('response.completed', {
     response: {
       id,
-      usage: {
+      usage: usage && {
         input_tokens: usage.input, input_tokens_details: { cached_tokens: usage.cached },
         output_tokens: usage.output, output_tokens_details: { reasoning_tokens: 0 },
         total_tokens: usage.input + usage.output,
@@ -175,3 +177,9 @@ export function toolGroups(body) {
   const groups = body.input.filter((item) => item.type === 'additional_tools').flatMap((item) => item.tools);
   return Object.fromEntries(groups.map(({ name, tools }) => [name, tools.map((tool) => tool.name)]));
 }
+
+/** The tools that a script of the model can call. Codex declares each of them in the text about its `exec` tool. */
+export const scriptTools = (body) => {
+  const text = JSON.stringify(body.input.filter((item) => item.type === 'additional_tools'));
+  return [...new Set([...text.matchAll(/declare const tools: \{ ?(\w+)\(/g)].map((match) => match[1]))].sort();
+};

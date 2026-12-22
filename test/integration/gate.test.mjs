@@ -204,6 +204,32 @@ test('a check does not count a file that only lies there, because git ignores it
   assert.equal(fleet.events('GATE_FAILED').length, 1);
 });
 
+for (const [how, end, after] of [
+  ['`down --all`', async (fleet) => { await fleet.cli(['down', '--all'], { timeout: 60_000 }); }, 'done'],
+  ['a crash', async (fleet) => { for (const { pid } of fleet.processes(/codex-soma\.mjs gate|linger check/)) process.kill(pid, 'SIGKILL'); }, 'done'],
+  ['a kill', async (fleet) => { await fleet.cli(['kill', 'a', 'not needed any more']); }, 'killed'],
+]) {
+  test(`what a check has moved out of the way is back after ${how} in the middle of it`, needsTmux, async (t) => {
+    const fleet = createFleet(t, {
+      repo: { files: { 'README.md': '# fixture\n', '.gitignore': 'notes/\n' } }, config: { verify_timeout_s: 120 },
+      leads: { a: [[started, harness(), change('a'), { sh: 'mkdir notes && echo hours of work > notes/draft.txt' }, completed()]] },
+    });
+    const draft = `${fleet.worktree('a')}/notes/draft.txt`;
+    const isBack = () => fs.existsSync(draft) && fs.readFileSync(draft, 'utf8') === 'hours of work\n';
+    await fleet.enqueue({ id: 'a', verify_hint: '[ ! -e notes ] && { [ -e "$HOME/again" ] || linger check; }' });
+    await fleet.up();
+    await fleet.lingering('check');
+    assert.ok(!fs.existsSync(draft), 'the check does not see it');
+    await end(fleet);
+    if (how === '`down --all`') assert.ok(isBack(), 'nobody runs any more who could still bring it back');
+    fs.writeFileSync(path.join(fleet.world.userHome, 'again'), '');
+    await fleet.cli(['up']);
+    await fleet.until('a', after, { timeout: 60_000 });
+    await waitFor(isBack, { what: () => `the lead's file to be back\n${fleet.describe()}` });
+    assert.equal(fleet.events('GATE_FAILED').length, 0);
+  });
+}
+
 test('files that the verify command makes are not held against the lead', needsTmux, async (t) => {
   const fleet = createFleet(t, { leads: { a: [[started, harness(), change('a'), completed()], [change('b'), completed()]] } });
   await fleet.enqueue({ id: 'a', verify_hint: 'mkdir -p out && date > out/report.txt; test -f b.txt' });

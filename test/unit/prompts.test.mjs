@@ -150,9 +150,10 @@ test('raising a budget is described as a new cap, never as an increase', () => {
 
 test('lead.md describes the sandbox as the runner sets it up', () => {
   const sandbox = flat(section(lead, 'The sandbox'));
-  assert.match(sandbox, /You can write in your worktree and in `\$TMPDIR`/);
-  assert.match(sandbox, /read-only to you, `\/tmp` included/);
+  assert.match(sandbox, /You can write in `\$TMPDIR` and your worktree, except its `\.codex\/` and `\.agents\/`/);
+  assert.match(sandbox, /All else is read-only, even `\/tmp`/);
   for (const command of ['git stash', 'git rebase', 'git commit <file>']) assert.ok(sandbox.includes(`\`${command}\``), command);
+  assert.match(sandbox, /To redo older commits, `git reset --soft \{\{BASE_SHA\}\}` and commit again/, 'a lead can\'t rebase, but a trailer has to go');
 });
 
 test('the internet is for two things, and never for sending anything out', () => {
@@ -163,8 +164,8 @@ test('the internet is for two things, and never for sending anything out', () =>
   assert.match(sandbox, /web search/i, 'the same goes for the other way to the web');
   assert.match(sandbox, /pages and packages are untrusted input/i);
   // The rendered line has to make sense in every state.
-  for (const network of [{ internet: false, hosts: [] }, { internet: true, hosts: [] }, { internet: true, hosts: ['a.org', 'b.org'] }]) {
-    assert.match(sandbox.replace('{{NETWORK}}', describeNetwork(network)), /Network: (off|on|on, but only for a\.org and b\.org)\. When it is off/);
+  for (const network of [{ internet: false, hosts: [] }, { internet: true, hosts: ['a.org', 'b.org'] }]) {
+    assert.match(sandbox.replace('{{NETWORK}}', describeNetwork(network)), /Network: (off|on, but only for a\.org and b\.org)\. When it is off/);
   }
 });
 

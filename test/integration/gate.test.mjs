@@ -1,0 +1,125 @@
+// The completion gate: four checks, one fix round, then it is over. docs/plan.md §4.5.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { needsTmux } from '../helpers.mjs';
+import { change, completed, createFleet, harness, started } from './support.mjs';
+
+const TRAILER = 'Co-Authored-By: Somebody <somebody@example.invalid>';
+
+test('every reason at once, one fix round, then done', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    leads: {
+      a: [
+        [started, harness(), change('a', `feat: add a\n\n${TRAILER}`), { write: { 'left-over.txt': 'x' } }, completed()],
+        [{ sh: 'git reset -q --soft HEAD~1 && rm left-over.txt' }, change('proof', 'feat: add a and the proof'), completed()],
+      ],
+    },
+  });
+  await fleet.enqueue({ id: 'a', verify_hint: 'test -f proof.txt' });
+  await fleet.up();
+  const row = await fleet.until('a', 'done');
+
+  const [failure, ...others] = fleet.events('GATE_FAILED', 'a');
+  assert.deepEqual(others, []);
+  assert.deepEqual([failure.payload.round, failure.payload.final], [1, false]);
+  const reasons = failure.payload.reasons.join('\n');
+  assert.match(reasons, /left-over\.txt/, 'the dirty tree, naming the file');
+  assert.match(reasons, /Co-Authored-By/i, 'the trailer');
+  assert.match(reasons, /proof\.txt|verify/i, 'the verify command');
+  assert.equal(failure.payload.reasons.length, 3);
+
+  const [first, second, ...more] = fleet.codex.invocations({ lead: 'a' });
+  assert.deepEqual([second.command, second.session, more.length], ['resume', first.thread, 0]);
+  for (const reason of failure.payload.reasons) assert.ok(second.prompt.includes(reason), `the lead is told: ${reason}`);
+
+  assert.deepEqual(fleet.events('VERIFY', 'a').map((event) => event.payload.status), ['fail', 'pass']);
+  assert.equal(fleet.events('WRITEBACK_OK', 'a').length, 1);
+  assert.equal(row.gate_result.pass, true);
+  assert.equal(fleet.events('LEAD_DEAD').length, 0, 'a fix round is not a revival');
+  assert.equal(row.attempts, 0);
+});
+
+for (const [name, turns, expected] of [
+  ['no commits', [[completed()], [completed()]], /commit/i],
+  ['a dirty tree', [[change('a'), { write: { 'left.txt': 'x' } }, completed()], [completed()]], /left\.txt/],
+  ['a changed file', [[change('a'), { write: { 'README.md': 'changed' } }, completed()], [completed()]], /README\.md/],
+  ['a "Generated with" line', [[change('a', 'feat: a\n\nGenerated with a robot'), completed()], [completed()]], /Generated with/i],
+  ['a failing verify command', [[change('b'), completed()], [change('c'), completed()]], /verify|exit/i],
+]) {
+  test(`${name}, twice, fails the task after exactly one fix round`, needsTmux, async (t) => {
+    const fleet = createFleet(t, { leads: { a: [[started, harness(), ...turns[0]], turns[1]] } });
+    await fleet.enqueue({ id: 'a', verify_hint: name.includes('verify') ? 'test -f never.txt' : 'true' });
+    await fleet.up();
+    const row = await fleet.until('a', 'failed');
+    const failures = fleet.events('GATE_FAILED', 'a').map((event) => event.payload);
+    assert.deepEqual(failures.map(({ round, final }) => [round, final]), [[1, false], [2, true]]);
+    for (const { reasons } of failures) {
+      assert.equal(reasons.length, 1, reasons.join(' | '));
+      assert.match(reasons[0], expected);
+    }
+    assert.equal(fleet.codex.invocations({ lead: 'a' }).length, 2);
+    assert.equal(fleet.events('WRITEBACK_OK').length, 0);
+    assert.equal(row.gate_rounds, 2);
+    await fleet.event('FLEET_DRAINED');
+    await fleet.toast(/\ba failed/);
+  });
+}
+
+test('a verify command that hangs is a failure, and nothing of it survives', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    config: { verify_timeout_s: 1 },
+    leads: { a: [[started, harness(), change('a'), completed()], [change('b'), completed()]] },
+  });
+  await fleet.enqueue({ id: 'a', verify_hint: 'test -f b.txt || linger here' });
+  await fleet.up();
+  await fleet.until('a', 'done');
+  assert.deepEqual(fleet.events('VERIFY').map((event) => event.payload.status), ['timeout', 'pass']);
+  await fleet.ended(/linger| sandbox /);
+});
+
+test('files that the verify command makes are not held against the lead', needsTmux, async (t) => {
+  const fleet = createFleet(t, { leads: { a: [[started, harness(), change('a'), completed()], [change('b'), completed()]] } });
+  await fleet.enqueue({ id: 'a', verify_hint: 'mkdir -p out && date > out/report.txt; test -f b.txt' });
+  await fleet.up();
+  await fleet.until('a', 'done');
+  assert.ok(fs.existsSync(`${fleet.worktree('a')}/out/report.txt`));
+  assert.equal(fleet.events('GATE_FAILED').length, 1);
+});
+
+test('the verify command comes from the task, else from the lead, else there is none', needsTmux, async (t) => {
+  const turn = (id, payload) => [started, harness(payload), change(id), completed()];
+  const fleet = createFleet(t, {
+    config: { max_leads: 3 },
+    leads: {
+      task: [turn('task', { verify_command: 'false' })],
+      lead: [turn('lead', { verify_command: 'test -f lead.txt' })],
+      none: [turn('none')],
+    },
+  });
+  await fleet.enqueue({ id: 'task', verify_hint: 'test -f task.txt' }, { id: 'lead', verify_hint: undefined }, { id: 'none', verify_hint: undefined });
+  await fleet.up();
+  for (const [id, status, source] of [['task', 'pass', 'task'], ['lead', 'pass', 'lead'], ['none', 'none', 'none']]) {
+    await fleet.until(id, 'done');
+    assert.partialDeepStrictEqual(fleet.events('VERIFY', id)[0].payload, { status, source });
+    assert.partialDeepStrictEqual(fleet.events('WRITEBACK_OK', id)[0].payload, { verify: status, verify_source: source });
+  }
+  const { stdout } = await fleet.cli(['digest']);
+  const [about] = stdout.split('\n').filter((line) => line.includes('soma/lead') || line.includes('lead-proposed'));
+  assert.ok(about && stdout.includes('lead-proposed check'), 'the digest says who chose the check');
+});
+
+test('trailers are allowed when forbid_trailers is off', needsTmux, async (t) => {
+  const fleet = createFleet(t, { config: { forbid_trailers: false }, leads: { a: [[started, harness(), change('a', `feat: a\n\n${TRAILER}`), completed()]] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'done');
+});
+
+test('trailers that were on the base branch already are not the lead\'s', needsTmux, async (t) => {
+  const fleet = createFleet(t, { leads: { a: [[started, harness(), change('a'), completed()]] } });
+  fleet.repo.head = fleet.repo.commit({ 'old.txt': 'old\n' }, `feat: old\n\n${TRAILER}`);
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'done');
+});

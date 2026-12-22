@@ -158,6 +158,8 @@ const worlds = new Set();
  *   dir        parent of everything below
  *   home       CODEX_SOMA_HOME      codexHome  CODEX_HOME        userHome  HOME, with its own .gitconfig
  *   tmp        TMPDIR               bin        first on PATH     socket    CODEX_SOMA_TMUX_SOCKET
+ *              `linger NAME` in it runs until it is killed. Use it, not `sleep`, for a command that must not survive:
+ *              macOS hides the environment of its own programs, so nobody could tell whose `sleep` it is
  *   env        the complete environment for a child process: nothing of the caller's leaks in
  *   toasts()   the desktop notifications somebody tried to show, as [title, body]: none ever reaches the screen
  *   cleanup()  kills this world's tmux server and leftover processes, then deletes `dir`
@@ -186,6 +188,7 @@ export function createWorld({ t, label = 'world' } = {}) {
       `import('node:fs').then((fs) => fs.appendFileSync(${JSON.stringify(toastLog)}, JSON.stringify(process.argv.slice(-2)) + '\\n'));`, '',
     ].join('\n'), { mode: 0o755 });
   }
+  fs.writeFileSync(path.join(world.bin, 'linger'), '#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n', { mode: 0o755 });
   world.toasts = () => (fs.existsSync(toastLog) ? fs.readFileSync(toastLog, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
   const user = os.userInfo().username;
   world.env = assertSafeEnv({

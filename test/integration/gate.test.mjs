@@ -66,19 +66,18 @@ for (const [name, turns, expected] of [
   });
 }
 
-for (const [kind, link, second, outcome] of [
-  // What the gate tells the lead to do.
-  ['a link of git', 'echo "ref: refs/heads/feature" > "$refs/soma/a"', [{ sh: 'git update-ref --no-deref refs/heads/soma/a "$(git rev-parse HEAD)"' }, completed()], 'done'],
-  // With this one codex starts no command for the lead any more, so there is nothing it could do (contract test K18).
-  ['a symbolic link', 'ln -sf ../feature "$refs/soma/a"', [completed()], 'failed'],
+for (const [kind, link, fails] of [
+  ['a link of git', 'echo "ref: refs/heads/feature" > "$refs/soma/a"', true],
+  // Codex would start no command for the lead any more. So this one is gone after the turn, and the branch is where the link led.
+  ['a symbolic link', 'ln -sf ../feature "$refs/soma/a"', false],
 ]) {
-  test(`a branch that is only ${kind} to another one fails the gate, and the other one stays as it was`, needsTmux, async (t) => {
+  test(`a lead that makes its branch ${kind} to another one does not move the other one`, needsTmux, async (t) => {
     const fleet = createFleet(t, {
       repo: { sign: true },
       leads: {
         a: [
           [started, harness(), { sh: `refs=$(git rev-parse --path-format=absolute --git-common-dir)/refs/heads; git reset -q --hard feature && ${link}` }, completed()],
-          second,
+          [{ sh: 'git update-ref --no-deref refs/heads/soma/a "$(git rev-parse HEAD)"' }, completed()], // what the gate tells it to do
         ],
       },
     });
@@ -87,13 +86,12 @@ for (const [kind, link, second, outcome] of [
     git('branch', 'feature', theirs);
     await fleet.enqueue('a');
     await fleet.up();
-    const { payload } = await fleet.event('GATE_FAILED', 'a');
-    assert.equal(payload.reasons.length, 1, payload.reasons.join(' | '));
-    assert.match(payload.reasons[0], /soma\/a.*\blink\b/);
-    assert.equal(git('rev-parse', 'feature'), theirs);
-    await fleet.until('a', outcome);
-    if (outcome === 'done') assert.equal(git('log', '-1', '--format=%G? %s', 'soma/a'), 'G feat: by the operator');
-    assert.equal(git('rev-parse', 'feature'), theirs, 'only the branch of the lead may move to a signed commit');
+    await fleet.until('a', 'done');
+    const reasons = fleet.events('GATE_FAILED', 'a').map(({ payload }) => payload.reasons.join(' | '));
+    assert.equal(reasons.length, fails ? 1 : 0, reasons.join('\n'));
+    if (fails) assert.match(reasons[0], /^soma\/a [^|]*\blink\b[^|]*$/, 'that is the only reason');
+    assert.equal(git('log', '-1', '--format=%G? %s', 'soma/a'), 'G feat: by the operator');
+    assert.equal(git('rev-parse', 'feature'), theirs, 'only the branch of the lead moved to a signed commit');
   });
 }
 

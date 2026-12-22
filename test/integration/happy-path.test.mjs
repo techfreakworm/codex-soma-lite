@@ -112,8 +112,8 @@ function checkProfile({ soma, ...others }, { gitdir, common, fleet }) {
   const names = (access) => Object.keys(filesystem).filter((name) => filesystem[name] === access);
   // Single files, because whoever can write the folder can tell git to take its settings from elsewhere.
   const inGitdir = [
-    'index', 'index.lock', 'HEAD.lock', 'logs/HEAD', 'COMMIT_EDITMSG', 'ORIG_HEAD', 'ORIG_HEAD.lock', 'AUTO_MERGE', 'AUTO_MERGE.lock', 'MERGE_MSG',
-    'CHERRY_PICK_HEAD', 'CHERRY_PICK_HEAD.lock', 'REVERT_HEAD', 'REVERT_HEAD.lock',
+    'index', 'index.lock', 'HEAD.lock', 'logs/HEAD', 'COMMIT_EDITMSG', 'ORIG_HEAD', 'ORIG_HEAD.lock', 'AUTO_MERGE', 'AUTO_MERGE.lock', 'MERGE_HEAD', 'MERGE_MODE',
+    'MERGE_MSG', 'MERGE_MSG.lock', 'SQUASH_MSG', 'CHERRY_PICK_HEAD', 'CHERRY_PICK_HEAD.lock', 'REVERT_HEAD', 'REVERT_HEAD.lock',
   ];
   assert.deepEqual(names('write').sort(), [
     ...inGitdir.map((name) => `${gitdir}/${name}`), `${common}/objects`, `${common}/refs/heads/soma/a`, `${common}/refs/heads/soma/a.lock`, `${common}/logs/refs/heads/soma/a`,
@@ -125,6 +125,7 @@ function checkProfile({ soma, ...others }, { gitdir, common, fleet }) {
     ':slash_tmp',
     '~/.config/git', '~/.gitconfig', `${fleet.world.userHome}/.gitconfig`, // git ends when it can't read its settings
     ...['commondir', 'config.worktree', 'gitdir'].map((name) => `${gitdir}/${name}`), // where git looks for them, locked by name as well
+    `${common}/objects/pack`, `${common}/objects/info`, // the history of the repository, once git has packed it
   ].sort());
 }
 

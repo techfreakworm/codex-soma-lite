@@ -1,6 +1,6 @@
 # codex-soma-lite: P0 plan and spec
 
-Date: 2026-12-22, revision 2 (folds in the lead's amendments and the prompts from 31f82b8; §8.4 lists what changed for implementers).
+Date: 2026-12-22, revision 3 (after the lead's review; §8.4 lists what changed for implementers since the first version).
 Tested against `codex-cli 0.174.0`, Node 24.14, git 2.56, tmux 3.6a, macOS arm64.
 Inputs: `docs/research/codex-cli-0.174.md` (the "Codex report"), `prompts/`.
 
@@ -20,7 +20,7 @@ Inputs: `docs/research/codex-cli-0.174.md` (the "Codex report"), `prompts/`.
 
 ### 1.1 Summary
 
-One operator queues work. A deterministic watchdog admits it, one Codex lead per task, each in its own tmux session and git worktree on branch `soma/<id>`. A small Node **runner** owns everything about its lead: the worktree, the repo's setup command, the turns, and the checks after the lead says it is done. A turn is one `codex exec`; every later message is a `codex exec resume` on the same thread. Leads report through a zero-dependency stdio MCP bus. An orchestrator answers questions and can veto a lead's approach. The watchdog revives dead runners, meters budgets and controls admission. Nothing pushes, merges or opens a PR in P0.
+One operator queues work. A deterministic watchdog admits it, one Codex lead per task, each in its own tmux session and git worktree on branch `soma/<id>`. A small Node **runner** owns its lead's worktree, the repo's setup command and the turns. A turn is one `codex exec`; every later message is a `codex exec resume` on the same thread. Leads report through a zero-dependency stdio MCP bus. An orchestrator answers questions and can veto a lead's approach. The watchdog revives dead runners, controls admission, and checks finished work before it counts as done. Nothing pushes, merges or opens a PR in P0.
 
 ### 1.2 Decisions the operator must make
 
@@ -31,6 +31,7 @@ One operator queues work. A deterministic watchdog admits it, one Codex lead per
 | c | How much may a lead do? | (1) sandbox, no network, own branch only, shared git object store; (2) same, with a separate clone per lead; (3) network on per repo | (1). Two things to accept with it: a lead can read whatever the operator can read, and all leads write into one object store | Option 1, with web search and ChatGPT connectors off |
 | d | When does a GitHub repo exist, and when do draft PRs turn on? | now; after the smoke run; never | After the smoke run passes | Local only, branch-only results |
 | e | Default lead model and effort | gpt-6.3-astra high; gpt-6.2-sol; gpt-6-luna | gpt-6.3-astra at high. We have no cost data for it: only gpt-6-luna at low has been run | gpt-6.3-astra high for real work, gpt-6-luna low for smoke runs |
+| f | May a repo have a `setup` command that runs outside the sandbox? | never; one operator-written command per repo | Yes. A fresh worktree has no `node_modules`, and a lead has no network to install it | The key exists, optional and empty by default |
 
 ### 1.3 Fixed product decisions
 
@@ -52,7 +53,7 @@ One operator queues work. A deterministic watchdog admits it, one Codex lead per
 |---|---|---|---|
 | D1 | always pass inline `projects` trust | leads run **untrusted**, with `--ignore-rules` and no rules file | My "always pass trust" advice was about app-server `thread/start`, which saves trust to `config.toml`; `codex exec` never did (OFFLINE). Trust starts MCP servers that a repo defines, and a user-level `allow` rule runs its command outside the sandbox (both OFFLINE).|
 | D2 | leads can move each other's branches; rename to `soma/<id>/work` | keep `soma/<id>`; writable refs are only the lead's own ref file, its `.lock` and its reflog | closes the same hole without a rename. Other `soma/*` branches, new branches and `main` were denied; commit, amend and soft reset worked (OFFLINE) |
-| D3 | spawner runs setup, watchdog runs the checks | the lead's runner does both | either can take 15 minutes, and a tick that waits cannot revive, meter or admit. It is the same deterministic code, out of the lead's reach |
+| D3 | spawner runs setup, watchdog runs the checks | the runner runs setup; the watchdog starts the checks in a worker process and acts on the result in a later tick | either can take 15 minutes, and a tick that waits cannot revive, meter or admit |
 | D4 | a parked lead re-acquires a slot | parking ends the runner; once the reason clears, the row is `queued` with `resume: true` | one way into a slot, no idle processes, and it matches the `soma_resume` rule |
 | D5 | `soma_ask` blocks up to 900 s | blocks 20 s (hard maximum 25), then the lead ends its turn | after 31 s Codex makes the model poll; a 71 s wait cost 2 extra requests of about 29k input tokens (LIVE). A resume costs one request |
 | D6 | verify with `-P :workspace` | our own profile, the same but with `/tmp` read-only | see D11 (OFFLINE) |
@@ -122,7 +123,7 @@ flowchart TB
   wd -->|admit, revive| r1 & r2
   r1 -->|setup command, unsandboxed| wt
   r1 -->|codex exec / exec resume| c1[codex, thread A]
-  r1 -->|completion gate, sandboxed verify| wt
+  wd -->|start| g[gate worker] -->|sandboxed verify| wt
   or -->|codex exec / exec resume| co[codex, orchestrator]
   c1 -->|sandboxed shell| wt[(worktree, branch soma/a)]
   c1 -->|MCP stdio| b1[bus, role lead]
@@ -137,7 +138,7 @@ flowchart TB
 | Lead speaks | bus → `events/<id>.ndjson` → its runner, and `soma_inbox` |
 | Orchestrator speaks | `soma_answer`, `soma_send` → `leads/<id>/mailbox.ndjson` → next bus reply, or the next resume |
 | Spend | rollout → runner → `usage.json` → watchdog → `BUDGET_TRIPPED` → runner stops codex |
-| Work out | COMPLETED → runner's gate → `done` plus WRITEBACK_OK, or a fix round |
+| Work out | COMPLETED → `completing` → gate worker → watchdog: `done` plus WRITEBACK_OK, or a fix round |
 
 **State layout** (relative to the root; every write is atomic or a locked append):
 
@@ -156,7 +157,10 @@ flowchart TB
 | `leads/<id>/usage.json` | runner | watchdog, bus, CLI |
 | `leads/<id>/mailbox.ndjson`, `delivered.json` | orch bus, CLI, watchdog; claims by bus and runner, under `mailbox.lock` | bus, runner |
 | `leads/<id>/turns.jsonl`, `stderr.log` | runner | `soma_transcript`, CLI |
-| `leads/<id>/BUDGET_TRIPPED`, `STOP` | watchdog; CLI and orch bus | runner |
+| `leads/<id>/BUDGET_TRIPPED` | runner; watchdog as a backup (created with O_EXCL, and the creator writes the event) | runner, watchdog |
+| `leads/<id>/STOP` | CLI, orch bus | runner |
+| `leads/<id>/gate.json` | gate worker | watchdog |
+| `orch/` | orch-runner: the same files as a lead, for the headless orchestrator | bus, CLI |
 | `leads/<id>/tmp/` | the lead (its `TMPDIR`) | — |
 | `worktrees/<repo>/<id>/` | git, setup, the lead | everyone |
 | `logs/<name>.log`, `logs/<id>.setup.log`, `digests/` | tmux pipe, runner, watchdog | operator |
@@ -167,9 +171,11 @@ flowchart TB
 {
   "max_leads": 2, "tick_ms": 5000, "admission_stagger_s": 15, "blocked_slot_minutes": 30, "stall_minutes": 30,
   "ask_wait_s": 20, "freeze_at_percent": 95, "setup_timeout_s": 900, "verify_timeout_s": 900,
-  "forbid_trailers": true, "orch_wake_on": "urgent", "orch_coalesce_s": 10, "nudge_max": 3,
+  "forbid_trailers": true, "nudge_max": 3, "orch_wake_on": "urgent", "orch_coalesce_s": 10, "toast_batch_s": 10,
+  "retry_delays_s": [30, 120, 600], "usage_limit_fallback_s": 1800, "meter_interval_s": 5, "stop_grace_s": 10,
+  "mailbox_poll_ms": 1000, "launch_grace_s": 15, "wake_debounce_s": 30, "lease_stale_s": 600,
   "lead": { "model": "gpt-6.3-astra", "effort": "high" },
-  "orch": { "model": "gpt-6.3-astra", "effort": "high" },
+  "orch": { "model": "gpt-6.3-astra", "effort": "high", "tokens": 3000000 },
   "revive": { "max": 3, "cooldown_s": [60, 300, 900] },
   "budgets": {
     "research": { "tokens": 2000000, "requests": 300, "active_minutes": 120 },
@@ -181,6 +187,8 @@ flowchart TB
   "repos": { "example": { "path": "/abs/repo", "base_branch": "main", "setup": "npm ci" } }
 }
 ```
+
+Every wait is a key, and fractions are accepted, so tests can shrink them. A repo entry may also override `model` and `effort`.
 
 For scale: a trivial 5-step live prompt made 8 model requests and scored about 39k tokens on our formula.
 
@@ -219,7 +227,7 @@ codex exec [resume <thread_id>] --json --ignore-user-config --ignore-rules \
 
 ### 4.2 Statuses
 
-Slots are held by `running`, `waiting` and `completing`. A runner process exists only for those three.
+Slots are held by `running`, `waiting` and `completing`. A runner process exists only for the first two.
 
 | from | to | by | when |
 |---|---|---|---|
@@ -231,12 +239,13 @@ Slots are held by `running`, `waiting` and `completing`. A runner process exists
 | `running` | `parked` (budget, usage-limit, stalled) | runner | see 4.4 |
 | `parked` | `queued`, `resume: true` | watchdog, `soma_resume` | the reason cleared (§6), or someone resumed it |
 | `running` | `completing` | runner | COMPLETED filed and the turn ended |
-| `completing` | `done` | runner | the gate passed |
-| `completing` | `running` | runner | first gate failure: the fix round |
-| `running`, `completing` | `failed` | runner | setup failed, ERROR filed, second gate failure, or a failure class that ends the task |
-| `running`, `waiting`, `completing` | `failed` | watchdog | revivals used up |
+| `completing` | `done` | watchdog | the gate passed |
+| `completing` | `running` | watchdog | first gate failure: reasons go to the mailbox, the runner is relaunched. Not a revival |
+| `completing` | `failed` | watchdog | second gate failure |
+| `running` | `failed` | runner | setup failed, ERROR filed, or a failure class that ends the task |
+| `running`, `waiting` | `failed` | watchdog | revivals used up |
 | any non-terminal | `killed` | CLI, `soma_kill` | STOP written, processes confirmed gone |
-| `failed`, `killed` | `queued`, `resume: true` | `soma_resume` | same thread and worktree; the gate round restarts at 0 |
+| `failed`, `killed` | `queued`, `resume: true` | `soma_resume` | same thread and worktree; `gate_rounds` restarts at 0 |
 
 `done` is final. A new attempt at finished work is a new task with a new id.
 
@@ -255,24 +264,27 @@ Slots are held by `running`, `waiting` and `completing`. A runner process exists
 | # | condition | action |
 |---|---|---|
 | 1 | STOP exists | `killed`, exit |
-| 2 | BUDGET_TRIPPED exists | `parked` (budget), exit |
-| 3 | COMPLETED filed this turn | run the gate (4.5) |
-| 4 | ERROR filed this turn | `failed`, exit |
-| 5 | `turn.failed`, non-zero exit or a signal | classify (4.6) |
+| 2 | COMPLETED filed this turn | `completing`, exit |
+| 3 | ERROR filed this turn | `failed`, exit |
+| 4 | BUDGET_TRIPPED exists | `parked` (budget), exit |
+| 5 | the runner did not stop codex itself, and there was a `turn.failed`, a non-zero exit or a signal | classify (4.6) |
 | 6 | open question with an answer in the mailbox | resume with the answer |
-| 7 | open question, no answer | `waiting`; poll the mailbox every second |
+| 7 | open question, no answer | `waiting`; poll the mailbox |
 | 8 | undelivered messages | resume with them |
 | 9 | none of the above | resume with a nudge; after `nudge_max`, STALLED and `parked` (stalled) |
 
+- A lead that finishes on its last token is complete, not parked. COMPLETED and ERROR close any open question.
 - Exit code 0 never means success: a run in which every step failed still exited 0 (LIVE).
 - HARNESS and MILESTONE reset the nudge counter.
 - A turn with no event for `stall_minutes` raises STALLED once. Nothing is stopped: it may be a long build, and the orchestrator decides.
-- **Stopping codex:** SIGINT, up to 10 s, SIGKILL, then kill every recorded child whose pid and start time still match. The runner refreshes that list every 5 s.
+- The runner enforces the budget itself, with the same function as the watchdog, so a lead has a breaker even when the watchdog is down.
+- After every resume the `thread.started` id must equal the row's. `exec resume` with something that is not a UUID exits 0 and silently starts an empty thread (OFFLINE, the test author).
+- **Stopping codex:** SIGINT, up to 10 s, SIGKILL, then kill every recorded child whose pid and start time still match. The runner refreshes that list on every meter pass, and remembers that it stopped codex: after SIGINT the exit code is 1, with neither `turn.failed` nor `turn.completed` (OFFLINE, the test author).
 - Resuming after any of these signals in the middle of a command works; the model sees that call as aborted. Codex refuses a second process on a live thread ("already has an active writer") (both OFFLINE).
 
 ### 4.5 Completion gate
 
-All four checks run every time, so the one fix round gets every reason at once.
+`codex-soma gate <id>` runs the checks as a separate process and writes `gate.json`; the watchdog starts it and acts on the result. All four checks run every time, so the one fix round gets every reason at once.
 
 | check | fails when |
 |---|---|
@@ -283,13 +295,16 @@ All four checks run every time, so the one fix round gets every reason at once.
 
 The verify command is the task's `verify_hint` (source `task`), else the last HARNESS's `verify_command` (source `lead`), else nothing (source `none`, check skipped).
 
-It runs as `codex sandbox -P somaverify -c 'permissions.somaverify={extends=":workspace",filesystem={":slash_tmp"="read"}}' -C <worktree> -- /bin/sh -c '<command>'` with the lead's `TMPDIR`: no network, no model, and the exit code comes through (OFFLINE).
+It runs as `codex sandbox -P somaverify -c 'permissions.somaverify={extends=":workspace",filesystem={":slash_tmp"="read"}}' -C <worktree> -- /bin/sh -c '<command>'` with the lead's `TMPDIR`: no network, no model, and the exit code comes through (OFFLINE). Killing `codex sandbox` leaves the command running, so it gets its own process group and a timeout kills the whole group (OFFLINE, the test author).
 
 | outcome | effect |
 |---|---|
-| pass | VERIFY, WRITEBACK_OK, `done` |
-| first failure | GATE_FAILED `round: 1`, back to `running`, resumed with the exact reasons |
-| second failure | GATE_FAILED `round: 2`, `failed` |
+| pass | VERIFY, WRITEBACK_OK, `done`; a toast with branch, commits and verify result, batched over `toast_batch_s` |
+| first failure | VERIFY, GATE_FAILED `final: false`; a mailbox message of kind `gate` with the exact reasons; row → `running`; runner relaunched |
+| second failure | VERIFY, GATE_FAILED `final: true`, `failed` |
+| the worker dies three times | treated as a final failure with that as the reason |
+
+The row keeps `gate_rounds` and the last `gate_result`.
 
 ### 4.6 Failure classes
 
@@ -302,9 +317,12 @@ An `error` event alone is not a failure: retries arrive as `error` too ("Reconne
 | network | `Connection failed` | wait 30 s, 2 min, then every 10 min, with no attempt limit |
 | transient | `high demand`, `last status: 429`, and any text no other class matches | wait 30 s, 2 min, 10 min, then `failed` |
 | thread-busy | stderr `already has an active writer` | stop the old process, retry once |
+| thread | the stored id is not a UUID, the `thread.started` id differs after a resume, or stderr `no rollout found for thread id` | stop codex, `failed` at once |
 | bus | stderr `required MCP servers failed to initialize` | `failed` at once |
 | config | exit 2, or exit 1 with no `thread.started` | `failed` at once |
 | crash | any other signal, or exit 101 | the runner exits; the watchdog revives |
+
+A bus that dies in the middle of a turn is not restarted; every later call fails with "Transport closed" (OFFLINE, the test author). The turn then ends without a report, and the nudge starts a new one with a new bus.
 
 Every `failed` from this table writes LEAD_FAILED with the class.
 
@@ -361,11 +379,11 @@ HARNESS is refused, naming the field, when the id is unknown or disabled (H5), t
 | `soma_transcript` | `lead`★ `lines` (80, max 400) | `text`, at most 40k characters |
 | `soma_digest` | — | `markdown` |
 
-`soma_budget` takes the **new cap, not the increase**, and refuses a value at or below the current cap. A repeated call therefore changes nothing. The tool description must say so.
+`soma_budget` raises each given cap **to at least** that value: it takes the new cap, not the increase, and a repeated or lower value changes nothing. If the lead is tripped and the caps no longer trip, it is un-parked. The tool description must say so.
 
 ### 5.4 Events: the one list
 
-`lib/events.mjs` exports this table as `EVENT_TYPES`. The bus, runner and watchdog refuse a type that is not in it, and a test checks every event name in `prompts/` against it. **Urgent** wakes the orchestrator (wakes within `orch_coalesce_s` are combined) and raises a toast. **Batched** waits for the next `soma_inbox`.
+`lib/events.mjs` exports this table as `EVENT_TYPES`. The bus, runner and watchdog refuse a type that is not in it, and a test checks every event name in `prompts/` against it. **Urgent** wakes the orchestrator (wakes within `orch_coalesce_s` are combined) and raises a toast. **Batched** waits for the next `soma_inbox`. Three readers keep their own cursors and never move another's: `orch` (`soma_inbox`), `orch-wake` (the orch-runner's wake decision) and `toast` (the watchdog).
 
 | type | written by | payload (★ required) | class |
 |---|---|---|---|
@@ -378,10 +396,10 @@ HARNESS is refused, naming the field, when the id is unknown or disabled (H5), t
 | TELL | CLI | `text`★ | urgent, no toast |
 | SPAWNED | watchdog | `attempt` `resume` | batched |
 | SETUP_FAILED | runner | `reason`★ (branch-exists, base-missing, ref-format, exit, timeout, dirty-tree) `files` `exit_code` `log` | urgent |
-| VERIFY | runner | `status`★ (pass, fail, timeout, none) `source`★ (task, lead, none) `exit_code` `secs` | batched |
-| GATE_FAILED | runner | `round`★ `reasons`★ | round 1 batched, round 2 urgent |
-| WRITEBACK_OK | runner | `target` (branch) `ref` `head` `ahead` `signed` `verify` `verify_source` | batched |
-| BUDGET | watchdog | `pct`★ (80, 100) `by` `used` `caps` | 80 batched, 100 urgent |
+| VERIFY | watchdog | `status`★ (pass, fail, timeout, none) `source`★ (task, lead, none) `exit_code` `secs` | batched |
+| GATE_FAILED | watchdog | `round`★ `final`★ `reasons`★ | urgent when `final`, else batched |
+| WRITEBACK_OK | watchdog | `target` (branch) `ref` `head` `ahead` `signed` `verify` `verify_source` | batched, with toast |
+| BUDGET | runner, watchdog, orch-runner | `pct`★ (80, 100) `by` `used` `caps`; `lead` is null for the orchestrator itself | 80 batched, 100 urgent |
 | PARKED | runner | `reason`★ `until` `question_id` | batched |
 | STALLED | runner | `kind`★ (no-report, quiet) `nudges` `minutes` | urgent |
 | LIMITED | watchdog | `reason`★ (threshold, usage-limit) `window` `used_percent` `resets_at`★ | batched, with toast |
@@ -433,15 +451,16 @@ One tick every `tick_ms`, single instance by lock. Every phase is fast: it reads
 | # | phase | does |
 |---|---|---|
 | 1 | census | reads config, fleet, `runner.json` files and the tmux session list. If tmux cannot be read it skips phase 2 |
-| 2 | revive | `running`, `waiting` and `completing` rows whose runner is gone (pid and start time) |
-| 3 | budget | warn and trip |
-| 4 | unpark | see below |
-| 5 | limits | freeze or thaw admission |
-| 6 | admit | one row per tick if not paused, not frozen, a slot is free and the stagger has passed |
-| 7 | settle | nothing queued or active → FLEET_DRAINED once, digest file |
-| 8 | notify | toasts per §5.4 |
+| 2 | revive | `running` and `waiting` rows whose runner is gone (pid and start time) and was launched more than `launch_grace_s` ago |
+| 3 | budget | backup for the runner: caps reached and no BUDGET_TRIPPED yet → create it |
+| 4 | gate | `completing` rows: start a gate worker, or act on its result (4.5) |
+| 5 | unpark | see below |
+| 6 | limits | freeze or thaw admission |
+| 7 | admit | one row per tick if not paused, not frozen, a slot is free and the stagger has passed |
+| 8 | settle | nothing queued or active → FLEET_DRAINED once, digest file |
+| 9 | notify | toasts per §5.4, from its own cursor; finished tasks batched over `toast_batch_s` |
 
-**Revive.** LEAD_DEAD, then relaunch after 60, 300 and 900 s; the fourth death is GAVE_UP and `failed`. A death while `running` or `completing` uses an attempt; one while `waiting` does not. The new runner resumes the recorded thread; with none yet, it starts from step 1 of 4.3. A runner that died in the gate runs the gate again.
+**Revive.** LEAD_DEAD, then relaunch after 60, 300 and 900 s; the fourth death is GAVE_UP and `failed`. A death while `running` uses an attempt; one while `waiting` does not. The new runner resumes the recorded thread; with none yet, it starts from step 1 of 4.3.
 
 **Unpark** (row → `queued`, `resume: true`):
 
@@ -467,8 +486,10 @@ The rollout is `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<thread_id>.jsonl`. If
 
 | pct | action |
 |---|---|
-| >= 0.8 | once per cap value: BUDGET 80 and a mailbox warning |
-| >= 1.0 | BUDGET 100 and the BUDGET_TRIPPED file; the runner stops codex and parks. Only `soma_budget` clears it |
+| >= 0.8 | once per cap value: BUDGET 80 and a mailbox warning (runner) |
+| >= 1.0 | BUDGET_TRIPPED and BUDGET 100, by whoever creates the file first; the runner stops codex and parks. Only `soma_budget` clears it |
+
+The headless orchestrator is metered by the same functions against `orch.tokens`. At 100 % it takes no more turns, writes BUDGET 100 with `lead: null`, and a toast tells the operator.
 
 **Limits.** For each window in the newest `rate_limits` of any lead: if `used_percent >= freeze_at_percent`, freeze admission until its `resets_at` (epoch **seconds**). With both frozen, take the later. A row parked for a usage limit freezes too. LIMITED is written once per freeze. Running leads are not stopped.
 
@@ -520,10 +541,11 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 ```ts
 Row   = { id, title, repo, brief, verify_hint, base_branch, source, budget_class, caps: {tokens, requests, active_minutes} | null,
           status, reason, resume, parked_until, harness, verify_command, thread_id, worktree, branch, base_sha, setup_done,
-          attempts, not_before, nudges, question: {id, asked_at} | null, gate: {round, reasons, verify_files},
-          verify: {status, source} | null, facts, created, updated, started_at, finished_at }
+          attempts, not_before, nudges, launched_at, question: {id, text, asked_at} | null, gate_rounds,
+          gate_result: {round, pass, reasons, verify: {status, source, exit_code, secs}, facts, verify_files, at} | null,
+          created, updated, started_at, finished_at }
 Event = { id, ts, type, lead: string | null, payload }
-Msg   = { id, ts, kind: "answer" | "message" | "budget", text, question_id, from }
+Msg   = { id, ts, kind: "answer" | "message" | "budget" | "gate", text, question_id, from }
 Usage = { input, cached, output, requests, est_tokens }
 Rate  = { at, primary: Window | null, secondary: Window | null }   Window = { used_percent, window_minutes, resets_at_s }
 Facts = { head, ahead, dirty: string[], signed, trailers: string[] }
@@ -533,7 +555,7 @@ Facts = { head, ahead, dirty: string[], signed, trailers: string[] }
 
 | module | exports | errors and rules |
 |---|---|---|
-| paths | `resolveHome(env)`, `paths(home)`, `ensureTree(home)`, `isValidId(s)`, `SomaError` | field names as in `lib/paths.mjs`; add `setupLog(id)`. `E_HOME_RELATIVE`, `E_BAD_ID`. Ids match `^[a-z][a-z0-9-]{0,63}$` and are not `orch`, `watchdog` or `fleet` |
+| paths | `resolveHome(env)`, `paths(home)`, `ensureTree(home)`, `isValidId(s)`, `SomaError` | field names as in `lib/paths.mjs`; add `setupLog(id)`, `lead(id).gate` and `orch` (the folder `<root>/orch`, same field names as a lead). `E_HOME_RELATIVE`, `E_BAD_ID`. Ids match `^[a-z][a-z0-9-]{0,63}$` and are not `orch`, `watchdog` or `fleet` |
 | config | `DEFAULTS`, `loadConfig(home) → {config, warnings}` | missing file → defaults; `E_CONFIG_JSON`; `E_CONFIG_INVALID` names the key. Enforces `ask_wait_s <= 25`, no all-off budget class, absolute repo paths, `setup` a string |
 | fsutil | `readJson(file, {missing})`, `writeJsonAtomic(file, value)`, `withLock(file, fn, {timeoutMs, deps})`, `appendNdjson(file, obj)`, `readNdjson(file, {fromOffset}) → {records, nextOffset, skipped}` | `E_CORRUPT` for bad JSON, never "empty"; `E_LOCK_TIMEOUT`. Lock published with `link(2)`; taken over only when the recorded pid is dead or its start time differs; an unreadable lock is never stolen. A torn last line is left for the next read |
 | events | `EVENT_TYPES`, `isUrgent(event)`, `wantsToast(event)`, `appendEvent(home, stream, {type, lead, payload}, deps) → Event`, `readStream(home, stream, {sinceId})`, `unread(home, consumer, {limit}) → {events, cursors, remaining}`, `commitCursors(home, consumer, cursors)`, `clampPayload(type, payload) → {payload, clamped}` | `E_EVENT_TYPE`, `E_EVENT_PAYLOAD`. Id `<13-digit ms>-<4-digit seq>-<pid36>`, minted under the stream lock and greater than that stream's last id. One cursor per stream; it moves only to the last event returned |
@@ -551,29 +573,31 @@ Facts = { head, ahead, dirty: string[], signed, trailers: string[] }
 |---|---|---|
 | codex | `tomlString(s)`, `leadArgv({threadId, prompt, model, effort, roots, instructions, ids})`, `orchArgv(…)`, `leadEnv(env, {tmp})`, `parseEvent(line)`, `renderEvent(ev)`, `classifyFailure({exitCode, signal, failedMessage, stderr, rate, now}) → {class, until}`, `runCodex({argv, env, cwd, onEvent, deps}) → {pid, stop(), done}`, `descendants(pid, deps)`, `sweep(children, deps)` | `tomlString` is `JSON.stringify` plus escapes for DEL and lone surrogates. `stop()` follows 4.4. No bypass flag can be produced |
 | worktree | `prepare({repo, id, base, home, deps}) → {dir, branch, base_sha, gitdir, common}`, `writableRoots({gitdir, common, branch})`, `runSetup({dir, command, log, timeoutMs, deps}) → {ok}` or `{ok:false, reason, files, exit_code}`, `branchFacts({dir, base_sha, deps}) → Facts` | `E_BRANCH_EXISTS`, `E_REF_FORMAT`, `E_BASE_MISSING`, `E_DIR_EXISTS`. Under a per-repo lock; no fetch in P0. Git runs in worktrees with `core.hooksPath=/dev/null` and `core.fsmonitor=false` |
-| verify | `resolveVerify(row) → {command, source}`, `runVerify({dir, command, tmp, timeoutMs, deps}) → {status, exit_code, secs, tail}`, `runGate({row, facts, verify, config}) → {pass, reasons}` (pure) | status is `pass`, `fail`, `timeout` or `none` |
+| verify | `resolveVerify(row) → {command, source}`, `runVerify({dir, command, tmp, timeoutMs, deps}) → {status, exit_code, secs, tail}`, `judgeGate({facts, verify, config, ignore}) → {pass, reasons}` (pure), `runGate({home, id, deps})` (the worker) | status is `pass`, `fail`, `timeout` or `none` |
 | tmux | `createTmux({socket, run}) → {newSession({name, cwd, env, argv}), list(), kill(name), sendLine(pane, text), paneTty(pane)}` | never the default socket. `list()` returns `null` when unreadable, which is not "empty". Exact `=name` targets; text and Enter are separate calls; read everything back |
-| runner | `decideAfterTurn({row, turn, events, pending, flags, config}) → {action, status, reason, prompt, wait_ms}`, `decideAfterGate({row, gate}) → {action, status, prompt}` (both pure), `runLead({home, id, deps})` | one test per row of 4.4, 4.5 and 4.6 |
+| runner | `decideAfterTurn({row, turn, events, pending, flags, config}) → {action, status, reason, prompt, wait_ms}`, `runLead({home, id, deps})` | `decideAfterTurn` is pure, with one test per row of 4.4 and 4.6 |
 | orch-runner | `shouldWake(events, config) → boolean`, `orchPrompt(events)`, `runOrch({home, deps})` | wakes on urgent events that `orch_wake_on` allows |
-| watchdog | `tick(deps) → {actions, errors}`, `loop(deps)` | phases in the order of §6, none of them awaiting a child; a corrupt `fleet.json` stops all actions and raises a toast |
+| watchdog | `tick(deps) → {actions, errors}`, `loop(deps)`, `defaultDeps({home, env})` | phases in the order of §6, none of them awaiting a child; a corrupt `fleet.json` stops all actions and raises a toast |
 | notify | `toast({title, body}, deps)`, `wake({lease, text, deps}) → {delivered, why}` | re-checks the tty before every keystroke; 30 s debounce |
 | digest | `composeDigest({fleet, events, now}) → markdown`, `writeDigest(home, markdown, now) → path` | labels verify source `lead` as "lead-proposed check", and H4 and H6 as judged by the lead only; includes a paste-ready checklist |
 
 ### 8.3 CLI
 
-`init [--register]`, `doctor`, `up`, `down [--all]`, `orch "<instruction>"`, `orch --stop`, `tell`, `enqueue --file tasks.json`, `enqueue --markdown backlog.md --repo KEY`, `status [--json]`, `digest [--write]`, `events [--follow]`, `answer`, `send`, `kill`, `resume`, `budget ID [--tokens N] [--requests N] [--active-minutes N]`, `queue`, `peek`, `attach`; internal: `runner`, `watchdog`, `orch-runner`.
+`init [--register]`, `doctor`, `up`, `down [--all]`, `orch "<instruction>"`, `orch --stop`, `tell`, `enqueue --file tasks.json`, `enqueue --markdown backlog.md --repo KEY`, `status [--json]`, `digest [--write]`, `events [--follow]`, `answer`, `send`, `kill`, `resume`, `budget ID [--tokens N] [--requests N] [--active-minutes N]`, `queue`, `peek`, `attach`; internal: `runner ID`, `gate ID`, `watchdog [--once]`, `orch-runner`.
 Exit codes: 0 ok, 1 usage, 2 this machine cannot run it, 3 refused because of fleet state. `up` prints the worst-case spend (`max_leads` × the largest class) before starting.
 
 ### 8.4 Changed since the first version of this plan (6a26beb)
 
 | area | change |
 |---|---|
-| Row | `verify` is now `verify_hint`; new `caps`, `resume`, `parked_until`, `verify_command`, `setup_done`, `gate`; `budget_extra_tokens` is gone |
-| Statuses | `parked` returns through `queued`; runner exits when parked; `completing` has a runner; `done` cannot be resumed |
-| Events | one table with classes (§5.4). `VERIFY_FAILED` → `GATE_FAILED`, `BLOCKED` → `PARKED`, `BACKPRESSURE` → `LIMITED`, `AUTH` and `NETWORK` gone; new `SETUP_FAILED`, `VERIFY`, `TELL` |
-| Tools | `soma_budget` takes new caps, no actions; `soma_writeback` is gone |
-| Ownership of work | setup and the gate moved from the watchdog to the runner |
-| Signatures | `runSetup`, `runGate`, `resolveVerify`, `decideAfterGate`, `validateHarness(payload, {previous})`, `callerId`, `paths().setupLog` |
+| Row | `verify` is now `verify_hint`; new `caps`, `resume`, `parked_until`, `verify_command`, `setup_done`, `launched_at`, `gate_rounds`, `gate_result`; `budget_extra_tokens` is gone |
+| Statuses | `parked` returns through `queued`, and a parked lead has no runner; `completing` → `running` or `failed` are new edges; `done` cannot be resumed |
+| Turn rules | COMPLETED and ERROR come before BUDGET_TRIPPED |
+| Events | one table with classes (§5.4). `VERIFY_FAILED` → `GATE_FAILED`, `BLOCKED` → `PARKED`, `BACKPRESSURE` → `LIMITED`; `AUTH` and `NETWORK` are gone; new `SETUP_FAILED`, `VERIFY`, `TELL` |
+| Tools | `soma_budget` raises caps to at least the given values, no actions; `soma_writeback` is gone |
+| Who does what | the runner runs setup and enforces the budget; a worker process runs the gate |
+| Config | every wait is a key; `orch.tokens`; `repos.<key>.setup`, `.model`, `.effort` |
+| Signatures | `runSetup`, `judgeGate`, `runGate`, `resolveVerify`, `defaultDeps`, `validateHarness(payload, {previous})`, `callerId`; paths `setupLog`, `lead().gate`, `orch` |
 
 ---
 
@@ -662,6 +686,8 @@ Stop after S0 if anything in it fails.
 
 | risk | note |
 |---|---|
+| Base branches are local refs; P0 never fetches | the operator updates them; RUNBOOK says so |
+| `down` leaves leads running but unwatched | the runner's own budget breaker still applies; RUNBOOK says so |
 | Budget numbers are guesses | start with `max_leads: 2`; recalibrate from `usage.json` after the smoke run |
 | No mid-turn channel to a silent lead | a lead that calls no tool hears nothing until its turn ends |
 | Tools that write caches in the home folder (npm, cargo, gradle) fail in the sandbox | do that work in `setup` |

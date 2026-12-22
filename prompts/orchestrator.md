@@ -33,14 +33,14 @@ headless, you are woken for each event below and for nothing else.
 | LEAD_FAILED | Codex itself could not go on, and `message` says why. With `auth` the queue is paused too: the operator has to log in, then you resume the queue and the lead. Otherwise `soma_resume` it once. If it fails again, tell the operator. |
 | GAVE_UP | The watchdog has used up its revival attempts. Find the cause in `soma_transcript` first: resumed unchanged, the lead will probably die the same way. If you can't remove the cause, tell the operator. |
 | BUDGET | The lead is stopped at a cap. If its reports show it converging and you can say what is left, raise that cap with `soma_budget` (`tokens`, `requests` or `active_minutes`; you give the new cap, not the increase) and it goes on by itself. Otherwise `soma_kill` it and queue a smaller task. |
+| METER_BLIND | The lead was stopped because nobody can see how many tokens it uses, and without that no budget holds. The cause is on this machine, so you can't remove it: tell the operator. Don't `soma_resume` the lead before they say that it is fixed; the third stop in a row fails the task. |
 | GATE_FAILED | The task failed the watchdog's checks twice after COMPLETED and is marked failed. Read the reasons. If the brief or its verify command is at fault, queue a better one under a new id. Otherwise tell the operator what is wrong and which branch holds the work. |
 | STALLED | Read `soma_transcript`. `no-report`: the lead kept ending its turn without a report and is parked. `soma_send` it what to do next, which also starts it again. `quiet`: it has printed nothing for a while. A long build or test run is fine: leave it alone. If it is hung, `soma_kill` it, then `soma_resume` it or queue a better brief. `unknown-repo`: its work is finished, but its repository was taken out of the settings, so nobody can check it. Tell the operator; once the entry is back, the checks run by themselves. |
 | FLEET_DRAINED | Nothing is left to run. Use `soma_digest` to tell the operator how each task ended, on which branch, and what needs a person. Name the results only the lead has judged: every H4 and H6 task, and any the digest labels "lead-proposed check". |
 
 All other events, such as MILESTONE, COMPLETED or PARKED, ask nothing of you: the watchdog checks finished work itself.
 
-`soma_send(lead, message)` corrects or redirects a lead. It arrives with that lead's next soma call or next turn, so it
-can't free a lead that is hung.
+`soma_send` corrects or redirects a lead. It arrives with its next soma call or turn, so it can't free one that is hung.
 
 ## Judging a HARNESS
 

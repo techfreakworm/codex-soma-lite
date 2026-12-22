@@ -14,7 +14,7 @@ import { parseBacklog } from '../lib/backlog.mjs';
 import { createControls } from '../lib/bus.mjs';
 import { plain, run, sweep } from '../lib/codex.mjs';
 import { DEFAULTS, describeNetwork, loadConfig, settingsOf, variablesIn } from '../lib/config.mjs';
-import { composeDigest, notSigned, uncheckable, waiting, writeDigest } from '../lib/digest.mjs';
+import { LOOK_AT, UNMEASURED, composeDigest, notSigned, uncheckable, waiting, writeDigest } from '../lib/digest.mjs';
 import { allEvents, appendEvent, clampPayload } from '../lib/events.mjs';
 import { NO_REPO, getRow, readFleet, transition, updateFleet, waitsFor } from '../lib/fleet.mjs';
 import { isAlive, pidStart, sameStart, withLock, writeJsonAtomic } from '../lib/fsutil.mjs';
@@ -486,7 +486,9 @@ async function orch(args) {
     say(await stopOrch() ? 'the orchestrator is stopped' : 'the orchestrator was not running');
     return 0;
   }
+  const resting = recordOf(p.orch.usage)?.unmeasured;
   if (lives(recordOf(p.orch.runner))) {
+    if (resting) throw new SomaError('E_BAD_STATE', `the orchestrator takes no more turns: ${UNMEASURED}. ${LOOK_AT}, then: codex-soma orch --stop, and codex-soma orch`);
     if (fresh || force) throw new SomaError('E_BAD_STATE', 'the orchestrator is running. Stop it first: codex-soma orch --stop');
     if (!instruction) throw usage('the orchestrator is already running; give it an instruction');
     tellOrch(instruction);
@@ -498,6 +500,7 @@ async function orch(args) {
     throw new SomaError('E_NOT_HOLDER', `the fleet is held by ${lease.holder_id} (${lease.kind}). Take it over with --force`);
   }
   if (instruction) tellOrch(instruction);
+  if (resting) writeJsonAtomic(p.orch.usage, { ...recordOf(p.orch.usage), unmeasured: false }); // somebody has looked at it
   await tmuxOf().kill('orch');
   rmSync(p.halt, { force: true });
   await startSession('orch', ['orch-runner', ...(fresh ? ['--new'] : []), ...(force ? ['--force'] : [])]);
@@ -566,6 +569,7 @@ function describeLimits(limits) {
 
 const PARKED = {
   budget: (id) => `out of budget: codex-soma budget ${id} --tokens N`,
+  unmeasured: (id) => `${UNMEASURED}. ${LOOK_AT}, then: codex-soma resume ${id}`,
   stalled: (id) => `says nothing: codex-soma peek ${id}, then codex-soma send ${id} "<what to do>"`,
   'usage-limit': () => 'goes on by itself when the usage limit resets',
 };
@@ -597,7 +601,8 @@ function status(args) {
   const rows = [
     ['state root', p.home],
     ['watchdog', lives(dog) ? `running, last tick ${ago(dog.beat)}` : 'not running; start it with: codex-soma up'],
-    ['orchestrator', now.lease ? `${now.lease.kind}, ${now.lease.stale ? 'silent since' : 'last seen'} ${ago(now.lease.heartbeat_at)}` : 'none'],
+    ['orchestrator', [now.lease ? `${now.lease.kind}, ${now.lease.stale ? 'silent since' : 'last seen'} ${ago(now.lease.heartbeat_at)}` : 'none',
+      ...(recordOf(p.orch.usage)?.unmeasured ? [`it takes no more turns: ${UNMEASURED}. ${LOOK_AT}, then: codex-soma orch --stop, and codex-soma orch`] : [])].join('. ')],
     ['queue', now.paused ? `PAUSED${now.pause_reason ? `: ${oneLine(now.pause_reason)}` : ''}` : 'open'],
     ['usage limits', `${describeLimits(now.limits)}${now.frozen_until ? `. No new leads until ${dayAndClock(now.frozen_until)}` : ''}`],
     ['slots', `${now.slots.used} of ${now.slots.max}`],
@@ -631,7 +636,7 @@ async function events(args) {
   const { lines, follow } = read(args, [], { lines: TEXT, follow: FLAG });
   const home = homeOf();
   const shown = new Set();
-  const key = ({ id, type }) => `${id} ${type}`; // an id is only unique within its stream
+  const key = ({ stream, id }) => `${stream} ${id}`; // an id is only unique within its stream
   const show = (list) => { for (const event of list) if (!shown.has(key(event))) { shown.add(key(event)); showEvent(event); } };
   const all = allEvents(home);
   for (const event of all) shown.add(key(event));

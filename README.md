@@ -22,7 +22,7 @@ backlog → queue → watchdog → one lead per task → checks → branch soma/
 - The **watchdog** is a small program without any AI in it. It starts leads, brings dead ones back, runs the checks and
   shows notifications.
 - A **lead** is one Codex thread that is run turn by turn with `codex exec`. A small runner process starts each turn and
-  stops the lead at its budget.
+  stops the lead at its budget, or when it can't see what the lead spends.
 - The **orchestrator** is a Codex session that answers the leads' questions and corrects a wrong approach. It is
   optional: you can do the same from the command line.
 

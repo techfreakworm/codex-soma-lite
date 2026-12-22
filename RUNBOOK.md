@@ -94,6 +94,7 @@ task is done all the same, and the digest, `status` and the notification say "NO
 | `completing`, can't be checked: … | Its repository is no longer in the settings, and they say what a check may read | Put the entry back. The checks then run by themselves |
 | `waiting`, asks: … | The lead has a question. After 30 minutes it gives its slot back and shows as `parked` | `codex-soma answer ID "…"`. It goes on by itself |
 | `parked`, out of budget | It reached a cap | `codex-soma budget ID --tokens N`, where N is the new cap, not the increase. It goes on by itself. Or `kill` it |
+| `parked`, its spending can't be measured | Codex worked, but the runner found no numbers about its tokens, or no new ones. No budget holds without them, so it was stopped | Usually Codex was updated and writes them in another way, or `CODEX_HOME` isn't the folder that it uses. `codex-soma doctor` names the version. When that is fixed: `codex-soma resume ID`. The third time in a row the task fails |
 | `parked`, says nothing | It ended several turns without a report | `codex-soma peek ID`, then `codex-soma send ID "…"`. It goes on by itself |
 | `parked`, usage limit | Your Codex account hit its limit | Nothing. It goes on after the reset |
 | `failed`, the lead reported: … | It says why it can't finish | Remove the cause, then `codex-soma resume ID "what changed"` |
@@ -176,6 +177,9 @@ It has a budget of its own, `orch.tokens` in the settings (3 million by default)
 and you get a notification. Raise the number, and it goes on by itself. Or let it start over with an empty memory:
 `codex-soma orch --stop`, then `codex-soma orch --new "…"`. The state of the fleet isn't lost with its memory.
 
+When nobody can see what it spends, it stops answering as well, and `status` says so. Remove the cause, as for a lead, then run
+`codex-soma orch --stop` and `codex-soma orch`.
+
 **Interactive:** any Codex session of yours can take the fleet.
 
 1. Once: `codex-soma init --register`. This changes `~/.codex/config.toml` and prints what it changed. Repeat it if you
@@ -220,6 +224,9 @@ output plus a tenth of the cached input.
 These numbers are guesses until there is experience with real runs. Change them under `budgets`. All other settings, with
 their defaults, are in [docs/plan.md](docs/plan.md) §3.
 
+A budget only holds as long as the runner can see what is spent. It reads that from the files in which Codex keeps its
+sessions. When there is nothing to read, it stops the lead instead of letting it go on unseen.
+
 No new lead starts while 95 % of the account's five-hour or weekly limit is used.
 
 ### Environment variables
@@ -235,10 +242,14 @@ Nothing else that you have exported reaches them. What your build needs besides,
 "app": { "path": "/Users/me/app", "env": ["JAVA_HOME", "ANDROID_HOME"] }
 ```
 
-- These are names only. The values come from the shell in which you run `codex-soma up`, so after a change run `down` and
-  `up` again. `up` and `doctor` say when one of them isn't set.
-- Names that look like a secret are refused, with `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIAL` in them: what a lead
-  knows goes to the model provider.
+- These are names only. The values come from the shell in which you run `codex-soma up`, and `up` and `doctor` say when one of
+  them isn't set there.
+- A name that you add to `env` while the fleet runs does nothing until you have run `codex-soma down` and `codex-soma up`. The
+  watchdog reminds you once.
+- Names that look like a secret are refused: those with `KEY`, `TOKEN`, `SECRET`, `PASS`, `CREDENTIAL`, `AUTH`, `COOKIE` or
+  `SESSION` in them, and with `PAT` or `DSN` as a word. **No filter knows every secret**, so look at what you name here:
+  whatever a lead sees goes to the model provider. If a harmless name is refused, set it in the command itself, for
+  example `verify: SESSION_DIR=build/tmp npm test`.
 - With a closed home, the folder behind such a variable has to be in `read` as well.
 
 Programs that use Hugging Face find your models, but no login. The file with the login is closed, and `HF_TOKEN_PATH` points
@@ -320,6 +331,9 @@ CODEX_SOMA_ANY_CODEX=1 npm run test:contract
 ```
 
 If everything passes, the fleet should work with that version. If not, the names of the failing tests say what changed.
+
+A version that keeps its token numbers somewhere else can't run up a bill unseen: its leads are stopped and shown as `parked`,
+because their spending can't be measured.
 
 ## Where things are
 

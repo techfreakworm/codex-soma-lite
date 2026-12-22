@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { world } from '../helpers.mjs';
 import { DEFAULTS } from '../../lib/config.mjs';
@@ -141,12 +142,13 @@ for (const s of steps) {
   if (s.file) appendEvent(home, id, s.file);
   if (s.usage) fs.appendFileSync(rollout, JSON.stringify({ type: 'token_usage_record', payload: { thread_token_usage: { input_tokens: s.usage, cached_input_tokens: 0, output_tokens: 0 } } }) + '\\n');
   if (s.sleep) await new Promise((r) => setTimeout(r, s.sleep));
+  if (s.commands) for (let i = 0; i < s.commands; i += 1) emit({ type: 'item.completed', item: { type: 'command_execution', command: 'true', exit_code: 0, status: 'completed' } });
   if (s.run) execFileSync('/bin/sh', ['-c', s.run]);
   if (s.dieEarly) { process.stderr.write(s.dieEarly); process.exit(1); }
   if (s.fail) { emit({ type: 'error', message: s.fail }); emit({ type: 'turn.failed', error: { message: s.fail } }); process.exit(1); }
   if (s.signal) process.kill(process.pid, s.signal);
 }
-emit({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 10 } });
+emit({ type: 'turn.completed', usage: { input_tokens: steps.find((s) => s.total)?.total ?? 1000, cached_input_tokens: 0, output_tokens: 10 } });
 `);
 fs.writeFileSync(path.join(world.bin, 'codex'), `#!/bin/sh\nexec ${process.execPath} ${path.join(world.bin, 'codex.mjs')} "$@"\n`, { mode: 0o755 });
 
@@ -262,6 +264,47 @@ test('the budget stops a turn, warns before, and is only announced once', async 
   assert.deepEqual(lead.fleetEvents().map(([type, p]) => [type, p.pct ?? p.reason]), [['BUDGET', 80], ['BUDGET', 100], ['PARKED', 'budget']]);
   assert.match(pending(world.home, lead.id)[0].text, /85 % of the tokens \(850 of 1000\)/);
   assert.ok(fs.existsSync(lead.files.budgetTripped));
+});
+
+/** Commands whose tokens nobody finds, and then a long one. */
+const BLIND = [{ usage: 500 }, { sleep: 800 }, { commands: 5 }, { sleep: 20_000 }]; // the meter has to see the number first
+
+test('a lead whose spending can\'t be measured is stopped and parked, and the third time in a row it fails', async () => {
+  const lead = play([[{ commands: 3 }, { sleep: 20_000 }], BLIND, [{ usage: 900 }, ASK], BLIND, BLIND, BLIND], { settings: { blind_after_s: 0.1 } });
+  const again = () => { updateFleet(world.home, (fleet) => { const row = getRow(fleet, lead.id); transition(row, 'queued', { now: Date.now() }); transition(row, 'running', { now: Date.now() }); }); };
+  const blind = () => lead.fleetEvents().filter(([type]) => type === 'METER_BLIND').map(([, { stopped, times }]) => [stopped, times]);
+  assert.deepEqual([await lead.start(), lead.row().reason], ['parked', 'unmeasured'], 'there never was a number');
+  again();
+  assert.deepEqual([await lead.start(), lead.row().reason, blind()], ['parked', 'unmeasured', [[true, 1], [true, 2]]], 'and now there is no new one');
+  again();
+  const waiting = lead.start();
+  await waitFor(() => lead.row().status === 'waiting', { what: 'the question' });
+  assert.equal(blind().length, 2, 'a turn whose numbers move is left alone');
+  post(world.home, lead.id, { kind: 'answer', text: 'This one.', question_id: 'q1', from: 'operator' });
+  assert.deepEqual([await waiting, blind().at(-1)], ['parked', [true, 1]], 'and starts the count again');
+  again();
+  assert.equal(await lead.start(), 'parked');
+  again();
+  assert.deepEqual([await lead.start(), blind().at(-1)], ['failed', [true, 3]]);
+  assert.match(lead.row().reason, /spending can't be measured/);
+  assert.equal(lead.calls(), 6);
+});
+
+test('a lead that files COMPLETED before it is stopped for that is done with its work', async () => {
+  const lead = play([[{ usage: 500 }, { sleep: 800 }, DONE, { commands: 5 }, { sleep: 20_000 }]]);
+  assert.equal(await lead.start(), 'completing');
+});
+
+test('the largest total of a thread counts, whoever gave it, and it never goes down', async () => {
+  // The rollout stops at 600, and codex itself says at the end what the turn has used. After that only the old number is there.
+  const lead = play([[{ usage: 600 }, { total: 50_000 }, ASK], [{ sleep: 200 }, DONE]]);
+  const used = () => JSON.parse(fs.readFileSync(lead.files.usage, 'utf8')).est_tokens;
+  const running = lead.start();
+  await waitFor(() => lead.row().status === 'waiting', { what: 'the end of the turn' });
+  assert.equal(used(), 50_010);
+  post(world.home, lead.id, { kind: 'answer', text: 'This one.', question_id: 'q1', from: 'operator' });
+  assert.equal(await running, 'completing');
+  assert.equal(used(), 50_010);
 });
 
 test('a night in which the machine slept is neither work nor silence', async () => {
@@ -469,11 +512,10 @@ test('a lead whose worktree was cleaned away does not start over by surprise', a
 });
 
 test('a new runner ends what a dead one left behind and continues the thread', async () => {
-  const lead = play([[{ run: `sleep 300 > /dev/null 2>&1 & echo $! > ${path.join(world.dir, 'left.pid')}` }, { signal: 'SIGKILL' }], [DONE]]);
+  const lead = play([[{ signal: 'SIGKILL' }], [DONE]]);
   await assert.rejects(lead.start());
-  const left = Number(fs.readFileSync(path.join(world.dir, 'left.pid'), 'utf8'));
-  assert.ok(isAlive(left));
-  // As the dead runner would have recorded it on its last pass.
+  // As if it had been killed itself, right after it had seen this command for the first time.
+  const { pid: left } = spawn('sleep', ['300'], { stdio: 'ignore' });
   const state = JSON.parse(fs.readFileSync(lead.files.runner, 'utf8'));
   writeJsonAtomic(lead.files.runner, { ...state, pid: 999_999, children: [{ pid: left, start: realDeps.pidStart(left) }] });
   assert.equal(await lead.start(), 'completing');
@@ -494,8 +536,19 @@ test('a runner that is in trouble takes its codex along: nobody else would count
     fs.writeFileSync(file, good.subarray(0, 25));
     await ending;
     assert.equal(isAlive(pid), false);
+    const [[type, { attempt, error }]] = lead.fleetEvents();
+    assert.deepEqual([type, attempt, /damaged.*fleet\.json/.test(error)], ['LEAD_DEAD', 1, true], 'and says why, as far as it still can');
+    assert.equal(JSON.parse(fs.readFileSync(lead.files.runner, 'utf8')).phase, 'died');
     fs.writeFileSync(file, good);
   }
+});
+
+test('a runner that dies takes along what its lead has left in the background', async () => {
+  const note = path.join(world.dir, 'background.pid');
+  const lead = play([[{ run: `cd / && (sleep 300 > /dev/null 2>&1 & echo $! > ${note}; sleep 0.8) > /dev/null 2>&1` }, { signal: 'SIGKILL' }]]);
+  await assert.rejects(lead.start(), { code: 'E_CODEX_CRASHED' });
+  const pid = Number(fs.readFileSync(note, 'utf8'));
+  await waitFor(() => !isAlive(pid), { timeout: 3000, what: 'it to be ended' });
 });
 
 test('whatever a lead has started ends with it, also when it has moved away and has another parent', async () => {

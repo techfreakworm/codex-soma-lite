@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { world } from '../helpers.mjs';
 import { SomaError, ensureTree, paths } from '../../lib/paths.mjs';
 import { DEFAULTS } from '../../lib/config.mjs';
@@ -276,6 +276,20 @@ test('whoever queues a task on the branch of one that has failed already knows w
   enqueue(fleet, [task('killed'), task('at-once', { base_branch: 'soma/killed' })], config, T + 95);
   Object.assign(getRow(fleet, 'killed'), { status: 'killed', finished_at: T + 90 });
   assert.equal(waitsFor(fleet, getRow(fleet, 'at-once')).stuck, true, 'whatever the clock says');
+});
+
+test('a damaged list of tasks says what still works and how to repair it', () => {
+  const home = mkdtempSync(join(world.tmp, 'damaged-'));
+  const { fleet: file } = paths(home);
+  mkdirSync(dirname(file), { recursive: true });
+  for (const text of ['{ "version": 1, "tasks": [ { "id": "a", ', '{"version": 7, "tasks": []}', '[]']) {
+    writeFileSync(file, text);
+    assert.throws(() => readFleet(home), (e) => {
+      assert.equal(e.code, 'E_CORRUPT');
+      for (const part of [file, 'damaged', 'was not changed', 'codex-soma down --all', 'move it away', 'branches']) assert.ok(e.message.includes(part), `${part}: ${e.message}`);
+      return true;
+    });
+  }
 });
 
 test('only a branch of this fleet, in the same repository, is waited for', () => {

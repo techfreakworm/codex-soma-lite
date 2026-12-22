@@ -18,7 +18,7 @@ const MIN = 60_000;
 function scene(t, ids, settings = {}) {
   const w = createWorld({ t, label: 'watchdog' });
   const p = paths(w.home);
-  const s = { p, home: w.home, now: START, alive: new Map(), launched: [], gates: [], toasts: [], wakes: [], cleaned: [], back: [], told: [], sessions: [], wakeResult: { delivered: true, why: 'typed' } };
+  const s = { p, home: w.home, now: START, alive: new Map(), launched: [], gates: [], toasts: [], wakes: [], cleaned: [], back: [], told: [], env: {}, sessions: [], wakeResult: { delivered: true, why: 'typed' } };
   s.configure = (more) => writeJsonAtomic(p.config, { repos: { app: { path: w.dir } }, admission_stagger_s: 0, ...settings, ...more });
   s.configure({});
   s.enqueue = (...names) => updateFleet(w.home, (fleet) => enqueue(fleet, names.map((id) => ({ id, title: `T ${id}`, repo: 'app', brief: 'b' })), loadConfig(w.home).config, s.now));
@@ -31,7 +31,7 @@ function scene(t, ids, settings = {}) {
   /** A runner that is up: pid 100 and more. */
   s.runner = (id, pid, more = {}) => { s.alive.set(pid, 5000); s.file(id, 'runner', { pid, start: 5000, phase: 'turn', beat: s.now, ...more }); };
   s.deps = {
-    ...realDeps, home: w.home, now: () => s.now, memory: {},
+    ...realDeps, home: w.home, now: () => s.now, memory: {}, env: s.env,
     isAlive: (pid) => pid === process.pid || s.alive.has(pid), pidStart: (pid) => (pid === process.pid ? 1 : s.alive.get(pid) ?? null),
     tmux: { list: async () => s.sessions, capture: async (name) => `last words of ${name}` },
     kill: (pid, signal) => { s.told.push([pid, signal]); },
@@ -115,6 +115,41 @@ test('a leftover stop file does not end a lead that was resumed', async (t) => {
 });
 
 // ------------------------------------------------------------------------------------------------------------- revival
+
+test('a runner that could still say why it died is believed, and its death is not reported twice', async (t) => {
+  const s = scene(t, ['a']);
+  await s.tick();
+  s.file('a', 'runner', { pid: 101, start: 5000, phase: 'died', beat: s.now + 1000 });
+  appendEvent(s.home, 'fleet', { type: 'LEAD_DEAD', lead: 'a', payload: { attempt: 1, error: 'a full disk' } }, s.deps);
+  await s.tick(MIN);
+  assert.deepEqual([s.types(), s.row('a').attempts], [['SPAWNED', 'LEAD_DEAD'], 1], 'it counts all the same');
+  await s.tick(MIN);
+  assert.equal(s.types().at(-1), 'REVIVED');
+  await s.tick(MIN);
+  assert.equal(s.types().at(-1), 'LEAD_DEAD', 'the next one said nothing');
+});
+
+test('somebody is told once that a variable has no value, because it was named after the fleet had been started', async (t) => {
+  const s = scene(t, []);
+  const settings = readJson(s.p.config);
+  const name = (...names) => writeJsonAtomic(s.p.config, { ...settings, repos: { app: { ...settings.repos.app, env: names } } });
+  const said = () => s.events().filter(([type]) => type === 'WATCHDOG_ERROR').map(([, , { error }]) => error);
+  s.env.JAVA_HOME = '/opt/jdk';
+  name('JAVA_HOME');
+  await s.tick();
+  assert.deepEqual(said(), []);
+  name('JAVA_HOME', 'ANDROID_HOME');
+  for (let i = 0; i < 3; i += 1) await s.tick(1000);
+  assert.equal(said().length, 1);
+  assert.match(said()[0], /ANDROID_HOME.*"env".*codex-soma down.*codex-soma up/);
+  assert.doesNotMatch(said()[0], /JAVA_HOME/);
+  assert.equal(s.toasts.length, 1);
+  name('JAVA_HOME');
+  await s.tick(1000);
+  name('JAVA_HOME', 'ANDROID_HOME');
+  await s.tick(1000);
+  assert.equal(said().length, 2, 'and again when somebody has done something about it, and it is back');
+});
 
 test('a dead runner is revived after 1, 5 and 15 minutes, and then given up', async (t) => {
   const s = scene(t, ['a']);

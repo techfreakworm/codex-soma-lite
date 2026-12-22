@@ -386,6 +386,17 @@ test('events and digest read without marking anything as read', async (t) => {
   assert.ok(!fs.existsSync(s.p.cursors));
 });
 
+test('events shows two that were written in the same moment, of the same kind and with the same id', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  const at = Date.now();
+  for (const [stream, note] of [['a', 'by the lead'], ['fleet', 'by the fleet']]) {
+    fs.appendFileSync(s.p.stream(stream), `${JSON.stringify({ id: `${at}-0000-abc`, ts: at, type: 'MILESTONE', lead: 'a', payload: { note } })}\n`);
+  }
+  const out = await s.ok('events');
+  assert.deepEqual([/by the lead/.test(out), /by the fleet/.test(out)], [true, true], out);
+});
+
 test('doctor finds what would strand a lead', async (t) => {
   const s = scene(t);
   const good = await s.cli('doctor');

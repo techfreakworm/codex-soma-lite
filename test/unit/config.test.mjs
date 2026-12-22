@@ -121,14 +121,19 @@ test('hosts without internet do nothing, and that is said', () => {
 
 test('variables are passed on by name, but none that looks like a secret or is ours', () => {
   const refused = (env) => { try { load(app({ env })); return 'nothing was refused'; } catch (e) { return e.message; } };
-  for (const name of ['OPENAI_API_KEY', 'GITHUB_TOKEN', 'CLIENT_SECRET', 'DB_PASSWORD', 'MYSQL_PASSWD', 'AWS_CREDENTIALS', 'some_api_key', 'HF_TOKEN_PATH']) {
+  for (const name of [
+    'OPENAI_API_KEY', 'GITHUB_TOKEN', 'CLIENT_SECRET', 'DB_PASSWORD', 'MYSQL_PASSWD', 'AWS_CREDENTIALS', 'some_api_key', 'HF_TOKEN_PATH',
+    'DB_PASS', 'SMTP_PASS_FILE', 'PGPASSFILE', 'GITHUB_PAT', 'AZURE_DEVOPS_EXT_PAT', 'NPM_AUTH', 'SESSION_COOKIE', 'SENTRY_DSN', 'APP_SESSION',
+  ]) {
     assert.match(refused(['JAVA_HOME', name]), new RegExp(`repos\\.app\\.env can't have "${name}": it looks like a secret`), name);
   }
   for (const name of ['PATH', 'HOME', 'TMPDIR', 'SSH_AUTH_SOCK', 'CODEX_HOME', 'CODEX_SOMA_HOME', 'GIT_DIR', 'GIT_AUTHOR_NAME']) {
     assert.match(refused([name]), new RegExp(`repos\\.app\\.env can't have "${name}": codex-soma sets it itself, or keeps it from leads`), name);
   }
   for (const bad of ['JAVA_HOME', ['JAVA_HOME=/opt/jdk'], ['A B'], [''], [7], [null], { JAVA_HOME: '/opt/jdk' }]) assert.match(refused(bad), /repos\.app\.env must be a list of names of environment variables/, JSON.stringify(bad));
-  assert.deepEqual(load(app({ env: ['JAVA_HOME', 'GOPATH', 'GITLAB_HOME', 'HF_HOME', 'npm_config_registry'] })).repos.app.env.length, 5);
+  // These only have the letters of one in them.
+  const fine = ['JAVA_HOME', 'GOPATH', 'CLASSPATH', 'PYTHONPATH', 'GITLAB_HOME', 'HF_HOME', 'npm_config_registry', 'DISPATCH_URL', 'COMPAT_MODE'];
+  assert.deepEqual(load(app({ env: fine })).repos.app.env, fine);
 });
 
 test('every place that is closed to leads has its reason, and none gets lost by accident', () => {
@@ -267,7 +272,7 @@ test('every setting is checked, and the message names its key', () => {
     stall_minutes: [0], ask_wait_s: [26, -1], freeze_at_percent: [0, 101], setup_timeout_s: [0], verify_timeout_s: [0],
     forbid_trailers: ['yes', 1], orch_wake_on: ['sometimes'], orch_coalesce_s: [-1], nudge_max: [-1, 0.5],
     toast_batch_s: [-1], retry_delays_s: [[], [30, 'x'], 30], usage_limit_fallback_s: [-1], meter_interval_s: [0], stop_grace_s: [-1],
-    mailbox_poll_ms: [0], launch_grace_s: [-1], wake_debounce_s: [-1], lease_stale_s: [0],
+    mailbox_poll_ms: [0], blind_after_s: [-1, 301, '30'], launch_grace_s: [-1], wake_debounce_s: [-1], lease_stale_s: [0],
   })) for (const value of bad) refuses({ [key]: value }, key);
   refuses({ lead: { model: '' } }, 'lead.model');
   refuses({ orch: { effort: 3 } }, 'orch.effort');
@@ -282,7 +287,7 @@ test('every wait takes a fraction, so tests can shrink it', () => {
   const waits = {
     tick_ms: 0.5, admission_stagger_s: 0.01, blocked_slot_minutes: 0.01, stall_minutes: 0.01, ask_wait_s: 0.01, setup_timeout_s: 0.5,
     verify_timeout_s: 0.5, orch_coalesce_s: 0.01, toast_batch_s: 0.01, usage_limit_fallback_s: 0.5, meter_interval_s: 0.05,
-    stop_grace_s: 0.1, mailbox_poll_ms: 0.5, launch_grace_s: 0.1, wake_debounce_s: 0.1, lease_stale_s: 0.5, retry_delays_s: [0.01, 0.02],
+    stop_grace_s: 0.1, mailbox_poll_ms: 0.5, blind_after_s: 0.1, launch_grace_s: 0.1, wake_debounce_s: 0.1, lease_stale_s: 0.5, retry_delays_s: [0.01, 0.02],
   };
   const config = load(waits);
   for (const [key, value] of Object.entries(waits)) assert.deepEqual(config[key], value, key);

@@ -38,6 +38,7 @@ test('urgent events wake the orchestrator; the class of some depends on the payl
   assert.equal(urgent('BUDGET', { pct: 100 }), true);
   assert.equal(urgent('GATE_FAILED', { round: 1, final: false }), false);
   assert.equal(urgent('GATE_FAILED', { round: 2, final: true }), true);
+  assert.equal(urgent('METER_BLIND', { stopped: true }), true);
   assert.equal(urgent('SOMETHING_OLD'), false, 'an old log must stay readable');
 });
 
@@ -139,6 +140,7 @@ test('allEvents gives the whole log in one order, and needs no cursor', () => {
   appendEvent(home, 'fleet', tell('b'), at(T + 2));
   appendEvent(home, 'task-2', note('c'), at(T));
   assert.deepEqual(allEvents(home).map((e) => e.payload.note ?? e.payload.text), ['c', 'a', 'b']);
+  assert.ok(allEvents(home).every(({ stream, id }) => stream && id), 'an id is only unique within its stream, so both are there');
   assert.equal(unread(home, 'orch').events.length, 3);
 });
 

@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, renameSync, truncateSync, write
 import { join } from 'node:path';
 import { world } from '../helpers.mjs';
 import { SomaError } from '../../lib/paths.mjs';
-import { budgetVerdict, createTail, currentLimits, estTokens, findRollout, parseRolloutLine, pressure } from '../../lib/usage.mjs';
+import { budgetVerdict, createTail, createWatch, currentLimits, estTokens, findRollout, parseRolloutLine, pressure } from '../../lib/usage.mjs';
 
 const THREAD = '019a0000-000a-7000-8000-00000000000a';
 const OTHER = '019a0001-000d-7000-8000-00000000000b';
@@ -55,6 +55,34 @@ test('every other line, and every damaged one, is ignored', () => {
   }
 });
 
+/** The beginnings of lines as codex 0.174 writes them; what follows can be megabytes. */
+const line = (type, payload) => JSON.stringify({ timestamp: AT, ordinal: 1, type, payload });
+const call = line('response_item', { type: 'custom_tool_call', id: 'ctc_1', status: 'completed', name: 'exec', input: 'await tools.exec_command({cmd: "ls"})' });
+const output = line('response_item', { type: 'custom_tool_call_output', id: 'ctco_1', output: 'x'.repeat(5000) });
+const finished = line('event_msg', { type: 'item_completed', item: { type: 'command_execution' } });
+
+test('the tail counts lines, and replies of the model for which there is no number', () => {
+  const file = newFile(call, usageLine(1000, 0, 0), finished, finished);
+  const tail = createTail(file);
+  const seen = (...more) => { appendFileSync(file, more.map((l) => `${l}\n`).join('')); const { usage, lines, unpaid } = tail.poll(); return [usage?.requests, lines, unpaid]; };
+  assert.deepEqual(seen(), [1, 4, 0]);
+  assert.deepEqual(seen(output, call), [1, 6, 1], 'its number comes a moment later');
+  assert.deepEqual(seen(usageLine(2000, 0, 0)), [2, 7, 0]);
+  assert.deepEqual(seen(output, call, call, call), [2, 11, 1], 'three calls in one reply');
+  assert.deepEqual(seen(output, output, output, call, finished), [2, 16, 2], 'and another reply without one');
+});
+
+test('spending can be measured while there are numbers, however many commands a reply runs', () => {
+  const tail = (requests, lines, unpaid = 0) => ({ usage: requests === null ? null : { requests }, lines, unpaid });
+  const play = (...looks) => { const watch = createWatch(30_000); return [looks.map(([seen, commands, seconds = 1]) => watch.isBlind(seen, commands, seconds * 1000)), watch.moved]; };
+  assert.deepEqual(play([tail(null, 5), 0], [tail(null, 9), 2, 60], [tail(null, 9), 3, 29], [tail(null, 9), 3, 30]), [[false, false, false, true], false], 'never a number: three commands and half a minute');
+  assert.deepEqual(play([tail(null, 5), 0], [tail(1, 6), 1], [tail(1, 14), 9, 600]), [[false, false, false], true], 'one script with eight commands: codex writes a line for each');
+  assert.deepEqual(play([tail(7, 90), 0], [tail(7, 90), 4, 600], [tail(7, 90), 5]), [[false, false, true], false], 'five commands, and codex does not write here any more');
+  assert.deepEqual(play([tail(7, 90), 0], [tail(7, 92), 6], [tail(7, 92), 7]), [[false, false, true], false], 'the last lines that it wrote belong to two of them');
+  assert.deepEqual(play([tail(7, 90), 0], [tail(7, 99, 1), 9], [tail(7, 99, 2), 4], [tail(7, 99, 2), 5]), [[false, false, false, true], false], 'it writes, but no numbers for two replies');
+  assert.deepEqual(play([tail(7, 90), 0], [tail(8, 95), 4], [tail(9, 99), 8], [tail(9, 99), 12], [tail(9, 99), 13]), [[false, false, false, false, true], true], 'counted from the last new number');
+});
+
 test('estTokens counts cached input at a tenth', () => {
   assert.equal(estTokens({ input: 1000, cached: 900, output: 50 }), 100 + 50 + 90);
   assert.equal(estTokens({ input: 5, cached: 5, output: 0 }), 1, 'whole numbers');
@@ -65,7 +93,7 @@ test('estTokens counts cached input at a tenth', () => {
 test('the tail reports nothing before the first record, then the latest total and the number of requests', () => {
   const file = newFile(chatter);
   const tail = createTail(file);
-  assert.deepEqual(tail.poll(), { usage: null, rate: null }, 'unknown is not zero');
+  assert.deepEqual(tail.poll(), { usage: null, rate: null, lines: 1, unpaid: 0 }, 'unknown is not zero');
   appendFileSync(file, `${usageLine(1000, 900, 50)}\n${rateLine(window(10, 1797900000), null)}\n`);
   assert.deepEqual(tail.poll().usage, { input: 1000, cached: 900, output: 50, requests: 1, est_tokens: 240 });
   appendFileSync(file, `${chatter}\n${usageLine(3000, 2000, 60)}\n${usageLine(5000, 4000, 100)}\n`);
@@ -91,7 +119,7 @@ test('a missing file is unknown, and is picked up when it appears', () => {
   const file = newFile();
   renameSync(file, `${file}.away`);
   const tail = createTail(file);
-  assert.deepEqual(tail.poll(), { usage: null, rate: null });
+  assert.deepEqual(tail.poll(), { usage: null, rate: null, lines: 0, unpaid: 0 });
   writeFileSync(file, `${usageLine(10, 0, 1)}\n`);
   assert.equal(tail.poll().usage.requests, 1);
 });

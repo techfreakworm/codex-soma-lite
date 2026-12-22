@@ -6,7 +6,8 @@
     "app": {
       "path": "/Users/me/app",
       "base_branch": "main",
-      "setup": "npm ci"
+      "setup": "npm ci",
+      "env": ["JAVA_HOME"]
     },
     "docs": {
       "path": "/Users/me/docs",

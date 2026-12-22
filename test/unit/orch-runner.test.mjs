@@ -18,7 +18,7 @@ test('it wakes for urgent events only, and never for its own trouble', () => {
   for (const urgent of [event('NEEDS_INPUT'), event('HARNESS'), event('ERROR'), event('BUDGET', 'a', { pct: 100 }), event('GATE_FAILED', 'a', { final: true }), event('TELL', null, { text: 'x' }), event('FLEET_DRAINED', null)]) {
     assert.equal(shouldWake([urgent], DEFAULTS), true, urgent.type);
   }
-  assert.equal(shouldWake([event('BUDGET', null, { pct: 100 }), event('LEAD_FAILED', null)], DEFAULTS), false, 'or it would wake itself for ever');
+  assert.equal(shouldWake([event('BUDGET', null, { pct: 100 }), event('LEAD_FAILED', null), event('METER_BLIND', null, { stopped: true })], DEFAULTS), false, 'or it would wake itself for ever');
 });
 
 test('an orchestrator does not start a turn when its codex would let it read the keys', async (t) => {
@@ -58,6 +58,7 @@ process.on('SIGINT', () => process.exit(1));
 const thread = steps.find((s) => s.thread)?.thread ?? (argv[1] === 'resume' ? argv[2] : '019a0000-0000-7000-8000-00000000000' + n); emit({ type: 'thread.started', thread_id: thread });
 for (const s of steps) {
   if (s.sleep) await new Promise((r) => setTimeout(r, s.sleep));
+  if (s.commands) for (let i = 0; i < s.commands; i += 1) emit({ type: 'item.completed', item: { type: 'mcp_tool_call', tool: 'soma_status', status: 'completed' } });
   if (s.inbox) commitCursors(${JSON.stringify(w.home)}, 'orch', unread(${JSON.stringify(w.home)}, 'orch', { limit: 1000 }).cursors);
   if (s.fail) { emit({ type: 'turn.failed', error: { message: s.fail } }); process.exit(1); }
   if (s.usage) { const d = process.env.CODEX_HOME + '/sessions/2026/12/22'; fs.mkdirSync(d, { recursive: true }); fs.appendFileSync(d + '/rollout-x-' + thread + '.jsonl', JSON.stringify({ type: 'token_usage_record', payload: { thread_token_usage: { input_tokens: s.usage, cached_input_tokens: 0, output_tokens: 0 } } }) + '\\n'); }
@@ -210,6 +211,27 @@ test('at its own cap it stops taking turns, says so once, and goes on when the c
   writeJsonAtomic(s.p.config, { ...readJson(s.p.config), orch: { tokens: 100_000 } });
   await waitFor(() => s.calls() === 2, { what: 'the next turn' });
   await s.stop(running);
+});
+
+test('an orchestrator whose spending can\'t be measured takes no more turns, not even when it is started again by the watchdog', async (t) => {
+  const s = scene(t, [[{ usage: 100 }, { sleep: 800 }, { commands: 5 }, { sleep: 20_000 }], []]);
+  s.tell('one');
+  const running = s.start();
+  await waitFor(() => readJson(s.p.orch.runner).phase === 'unmeasured', { timeout: 5000, what: 'the runner to rest' });
+  s.tell('two');
+  await new Promise((resolve) => { setTimeout(resolve, 700); });
+  assert.equal(s.calls(), 1);
+  const blind = s.fleet().filter(([type]) => type === 'METER_BLIND');
+  assert.deepEqual(blind.map(([, { stopped, times }]) => [stopped, times]), [[true, 1]]);
+  await s.stop(running);
+  const revived = s.start();
+  await new Promise((resolve) => { setTimeout(resolve, 700); });
+  assert.equal(s.calls(), 1, 'only a person can say that it is worth another try');
+  await s.stop(revived);
+  writeJsonAtomic(s.p.orch.usage, { ...readJson(s.p.orch.usage), unmeasured: false }); // as "codex-soma orch" does
+  const again = s.start();
+  await waitFor(() => s.calls() === 2, { what: 'the next turn' });
+  await s.stop(again);
 });
 
 test('a failed turn is tried again, and a lost thread is replaced', async (t) => {

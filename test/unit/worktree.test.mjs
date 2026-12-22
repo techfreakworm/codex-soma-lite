@@ -371,7 +371,7 @@ const facts = (repo, tree) => branchFacts(tree, SANDBOX);
 test('facts about a finished branch: how far ahead, signed, clean, no trailers', async () => {
   const { repo, where } = await setup({ sign: true });
   const tree = await prepare(where);
-  assert.deepEqual(await facts(repo, tree), { head: repo.head, ahead: 0, dirty: [], signed: true, wants_signature: true, trailers: [], on_branch: true, plain: true });
+  assert.deepEqual(await facts(repo, tree), { head: repo.head, fork: repo.head, ahead: 0, dirty: [], signed: true, wants_signature: true, trailers: [], on_branch: true, plain: true });
   await commit(tree.dir, 'feat: one');
   await commit(tree.dir, 'feat: two');
   const seen = await facts(repo, tree);
@@ -513,6 +513,7 @@ test('commits that a lead took over from its base branch stay as they are, and n
 
   const before = await facts(repo, tree);
   assert.deepEqual([before.trailers, before.signed], [[], false]);
+  assert.equal(before.fork, merged, 'from here on the commits of the lead can be made anew, without anything of main in them');
   await signCommits(tree, before.head, SANDBOX);
   const after = await facts(repo, tree);
   assert.deepEqual([after.trailers, after.signed], [[], true]);

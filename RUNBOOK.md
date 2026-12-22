@@ -219,6 +219,7 @@ repository, git's settings and the tools on your `PATH`. The checks run with the
 - `read` adds what else it needs. Name the place where something really is: a lead can't follow a link out of its folders.
   That includes an `AGENTS.md` that is only a link to a file outside the repository.
 - `/tmp` is closed as well. Test scripts that call `mktemp` without a name fail; `mktemp "$TMPDIR/x.XXXXXX"` works.
+- Apple's git, make and cc complain about a cache file that they can't create. They work all the same.
 
 ### Internet
 

@@ -83,6 +83,28 @@ test('the stagger counts from the start of a lead, not from the start of its tic
   assert.deepEqual(s.launched, ['a', 'b']);
 });
 
+test('a runner that is slow to start is not dead', async (t) => {
+  const s = scene(t, ['a']);
+  await s.tick();
+  s.sessions = [{ session: 'lead-a', dead: false }];
+  await s.tick(20_000);
+  assert.deepEqual([s.types(), s.row('a').attempts], [['SPAWNED'], 0], 'its pane is alive, so give it time');
+  s.sessions = [{ session: 'lead-a', dead: true }];
+  await s.tick(1000);
+  assert.deepEqual([s.types().at(-1), s.row('a').attempts], ['LEAD_DEAD', 1]);
+  s.runner('a', 101); // it had written its sign of life in the very last moment
+  await s.tick(1000);
+  assert.deepEqual([s.row('a').attempts, s.row('a').not_before], [0, null], 'so that was no death');
+});
+
+test('a runner that hangs before its first sign of life is given up on some time', async (t) => {
+  const s = scene(t, ['a']);
+  await s.tick();
+  s.sessions = [{ session: 'lead-a', dead: false }];
+  await s.tick(5 * MIN);
+  assert.equal(s.types().at(-1), 'LEAD_DEAD');
+});
+
 test('a leftover stop file does not end a lead that was resumed', async (t) => {
   const s = scene(t, ['a']);
   s.file('a', 'stop', {});

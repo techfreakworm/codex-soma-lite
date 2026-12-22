@@ -315,7 +315,7 @@ An `error` event alone is not a failure: retries arrive as `error` too ("Reconne
 
 | class | matched on | action |
 |---|---|---|
-| usage-limit | `hit your usage limit` | `parked` (usage-limit) until `resets_at` of the fullest window in the rollout's newest `rate_limits`, else for 30 min. The rollout records those numbers even on this failure if the server sends them (OFFLINE); the real backend is **UNVERIFIED** (U2) |
+| usage-limit | `hit your usage limit` | `parked` (usage-limit) until every window that the rollout's newest `rate_limits` show as full (95 % or more) has reset. When none is full, or its reset has passed, the numbers don't explain the limit: 30 min. The other window may have a week to go. The rollout records those numbers even on this failure if the server sends them (OFFLINE); the real backend is **UNVERIFIED** (U2) |
 | auth | `401 Unauthorized`, `sign in again` | `failed`, LEAD_FAILED, and the queue is paused until the operator logs in and runs `queue resume`. Real wording **UNVERIFIED** (U3) |
 | network | `Connection failed` | wait 30 s, 2 min, then every 10 min, with no attempt limit |
 | transient | `high demand`, `last status: 429`, and any text no other class matches | wait 30 s, 2 min, 10 min, then `failed` |
@@ -454,7 +454,7 @@ One tick every `tick_ms`, single instance by lock. Every phase is fast: it reads
 | # | phase | does |
 |---|---|---|
 | 1 | census | reads config, fleet, `runner.json` files and the tmux session list. If tmux cannot be read it skips phase 2 |
-| 2 | revive | `running` and `waiting` rows whose runner is gone (pid and start time) and was launched more than `launch_grace_s` ago |
+| 2 | revive | `running` and `waiting` rows whose runner is gone (pid and start time) and was launched more than `launch_grace_s` ago, or ten times that while its tmux pane is alive. A runner that shows up after all was not dead: its attempt is given back |
 | 3 | budget | backup for the runner: caps reached and no BUDGET_TRIPPED yet → create it |
 | 4 | gate | `completing` rows: start a gate worker, or act on its result (4.5) |
 | 5 | unpark | see below |

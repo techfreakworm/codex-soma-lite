@@ -172,7 +172,7 @@ function play(script, { settings = {}, repoSettings = {}, task = {} } = {}) {
     id, repo, files, printed, onPrint() {}, slept: 0,
     start() {
       const print = (line) => { printed.push(line); this.onPrint(line); };
-      return runLead({ home: world.home, id, deps: { ...agentDeps, print, now: () => Date.now() + this.slept } });
+      return runLead({ home: world.home, id, deps: { ...agentDeps, print, now: () => Date.now() + this.slept, ...this.deps } });
     },
     row: () => getRow(readFleet(world.home), id),
     fleetEvents: () => readStream(world.home, 'fleet').filter((e) => e.lead === id).map((e) => [e.type, e.payload]),
@@ -381,6 +381,25 @@ test('a new runner ends what a dead one left behind and continues the thread', a
   await waitFor(() => !isAlive(left), { timeout: 3000, what: 'the leftover command to die' });
   assert.equal(lead.call(1).argv[2], lead.row().thread_id);
   assert.match(promptOf(lead.call(1)), /You were interrupted/);
+});
+
+test('a new runner shows that it lives before it cleans up, and remembers what there is to clean', async () => {
+  const lead = play([[DONE]]);
+  fs.mkdirSync(lead.files.dir, { recursive: true });
+  const codex = { pid: 999_999, start: 4000 };
+  writeJsonAtomic(lead.files.runner, { pid: 999_998, start: 3000, beat: 5000, codex, children: [] });
+  let during = null;
+  lead.deps = {
+    pidStart(pid) {
+      if (pid === codex.pid) during ??= JSON.parse(fs.readFileSync(lead.files.runner, 'utf8')); // it is looking for the old codex
+      return agentDeps.pidStart(pid);
+    },
+  };
+  assert.equal(await lead.start(), 'completing');
+  assert.equal(during.pid, process.pid, 'searching can take seconds on a busy machine, and the watchdog is waiting');
+  assert.deepEqual([during.codex, during.since], [codex, 3000], 'or a second crash would lose track of the first');
+  const after = JSON.parse(fs.readFileSync(lead.files.runner, 'utf8'));
+  assert.deepEqual([after.codex, after.since], [null, after.start]);
 });
 
 test('two runners never share a lead', async () => {

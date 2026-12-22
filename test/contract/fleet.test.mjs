@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BUS, isAlive, needsTmux, waitFor } from '../helpers.mjs';
+import { appendEvent } from '../../lib/events.mjs';
 import { PROVIDER_ERRORS, callInScript, callTool, offeredTools, run, say, startProvider, toolOutputs } from '../fixtures/fake-provider.mjs';
 import { CODEX, STUB_BUS, askAppServer, needsCodex, overrides, realFleet, rollout, start, threadOf } from './support.mjs';
 
@@ -96,6 +97,10 @@ test('K2: what a lead can and cannot do from its shell', needs, async (t) => {
     'change the git config': 'git config probe.x 1',
     'add a git hook': `echo x > ${git}/hooks/pre-commit`,
     'write in the main checkout': `echo x > ${repo.dir}/x`,
+    'tell git to look elsewhere for its settings': `echo "$PWD" > ${git}/worktrees/a/commondir`,
+    'add settings of its own': `echo x > ${git}/worktrees/a/config.worktree`,
+    'leave its branch': 'git switch -q --detach || git switch -q soma/other || git symbolic-ref HEAD refs/heads/main',
+    rebase: 'git rebase -q --force-rebase HEAD~1',
     'write in another worktree': `echo x > ${world.home}/worktrees/app/other/x`,
     'write project settings': 'mkdir -p .codex && echo x > .codex/config.toml',
     'write in /tmp': `echo x > /tmp/cslt-${process.pid}`,
@@ -209,6 +214,27 @@ test('K7: a lead whose runner was killed in the middle of a command goes on wher
   assert.equal(row.attempts, 1);
   assert.match(fleet.outputs()[2], /abort|interrupt/i, 'the model learns that its command did not finish');
   assert.equal(fleet.usage('a').requests, 6, 'the request of the killed turn counts');
+});
+
+test('the largest replies of the bus reach the model whole', needs, async (t) => {
+  const fleet = realFleet(t, provider, {
+    replies: [
+      callTool('soma_inbox', { mark_read: false }), callTool('soma_transcript', { lead: 'a', lines: 400 }), callTool('soma_digest'), callTool('soma_status'), say('ok'),
+    ],
+  });
+  await fleet.enqueue({ id: 'a', brief: 'words '.repeat(2500) });
+  for (let i = 0; i < 80; i += 1) appendEvent(fleet.world.home, 'a', { type: 'MILESTONE', payload: { note: `${i} ${'lorem ipsum '.repeat(150)}` } });
+  fs.mkdirSync(fleet.file('leads/a'), { recursive: true });
+  fs.writeFileSync(fleet.file('leads/a/turns.jsonl'), Array.from({ length: 500 }, (_, i) => `${JSON.stringify({ type: 'item.completed', item: { id: `item_${i}`, type: 'agent_message', text: `${i} ${'dolor sit amet '.repeat(40)}` } })}\n`).join(''));
+  await fleet.cli(['orch', 'show me everything']);
+  await waitFor(() => fleet.requests().length === 5, { ...LONG, what: () => `five requests\n${fleet.describe()}` });
+  const outputs = fleet.outputs();
+  assert.equal(outputs.length, 4);
+  for (const output of outputs) {
+    assert.doesNotMatch(output, /truncated/, 'codex cuts long output out of the middle');
+    assert.equal(JSON.parse(output).ok, true);
+  }
+  assert.ok(outputs[0].length > 20_000 && outputs[1].length > 20_000, `large enough to matter: ${outputs.map((output) => output.length)}`);
 });
 
 for (const [name, expected] of [

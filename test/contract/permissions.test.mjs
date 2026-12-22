@@ -12,8 +12,8 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { createRepo, createWorld, hasTmux, killTmux, tmux, uniqueSocket } from '../helpers.mjs';
-import { run as shell, say, startProvider, toolOutputs } from '../fixtures/fake-provider.mjs';
-import { CODEX, needsCodex, rollout, start, threadOf } from './support.mjs';
+import { callInScript, run as shell, say, startProvider, toolOutputs } from '../fixtures/fake-provider.mjs';
+import { CODEX, STUB_BUS, needsCodex, rollout, start, threadOf } from './support.mjs';
 
 const provider = await startProvider();
 test.after(() => provider.close());
@@ -31,7 +31,8 @@ const opens = (file) => works(`exec 3< "${file}"`);
 
 /**
  * A home as people have them: a repo, a state root with a lead's worktree and somebody else's, tools and secrets.
- *   turn(flags, commands, resume)   one `codex exec` turn in the worktree: {code, stderr, thread, said: {name: output}}
+ *   turn(flags, commands, resume, more)   one `codex exec` turn in the worktree, `more` being model replies that come first:
+ *                                         {code, stderr, thread, said: {name: output}}
  *   own                             what a lead has to write for commits on its own branch
  */
 function lifelike(t, { sign = false } = {}) {
@@ -59,10 +60,10 @@ function lifelike(t, { sign = false } = {}) {
   const env = { ...world.env, CODEX_HOME: codexHome, TMPDIR: tmp };
   return {
     world, home, at, put, repo, codexHome, worktree, tmp, gitdir, common, own, env,
-    async turn(flags, commands, resume) {
+    async turn(flags, commands, resume, more = []) {
       turns += 1;
       const name = `${path.basename(world.dir)}-${turns}`;
-      provider.script(name, [...Object.values(commands).map((command) => shell(command)), say('done')]);
+      provider.script(name, [...more, ...Object.values(commands).map((command) => shell(command)), say('done')]);
       const run = await start(CODEX, [
         'exec', ...(resume ? ['resume', resume] : []), '--json', '--ignore-user-config', '--ignore-rules', ...provider.flags(name),
         '-m', 'gpt-6-luna', '-c', 'approval_policy="never"', '-c', 'allow_login_shell=false', ...flags, '--', 'go',
@@ -245,6 +246,28 @@ test('K15: single files in the git folder can be locked, even one that does not 
   assert.deepEqual((await desk.turn(flags, all, first.thread)).said, expected, 'the same after a resume');
   assert.equal(fs.readFileSync(`${desk.gitdir}/commondir`, 'utf8'), content);
   assert.ok(!fs.existsSync(`${desk.gitdir}/config.worktree`));
+});
+
+test('K15: why they have to be locked: codex itself asks git about the worktree, outside the sandbox', needsCodex, async (t) => {
+  for (const locked of [false, true]) {
+    const desk = lifelike(t);
+    const { gitdir, common, own, world } = desk;
+    const proof = path.join(world.dir, 'ran-outside'); // where no command of a lead can write
+    const trap = [
+      `mkdir .x && cp -R "${common}/objects" "${common}/refs" "${common}/HEAD" .x/ && git config --file .x/config core.repositoryformatversion 0`,
+      `printf '%s\\n' '#!/bin/sh' 'touch "${proof}"' cat > .x/clean.sh && chmod +x .x/clean.sh && git config --file .x/config filter.p.clean "$PWD/.x/clean.sh"`,
+      // Same content, new time: git has to read the file, through the filter, to know whether it changed.
+      `echo '* filter=p' > .gitattributes; touch README.md; echo "$PWD/.x" > "${gitdir}/commondir"; echo planted`,
+    ].join('\n');
+    const flags = workspace({ ...own, ...(locked && { [`${gitdir}/commondir`]: 'read', [`${gitdir}/gitdir`]: 'read', [`${gitdir}/config.worktree`]: 'read' }) });
+    // With a bus, codex tells it which commit the worktree is at and whether there are changes, and asks git for that.
+    const bus = `mcp_servers.codex_soma={command="${process.execPath}",args=["${STUB_BUS}"],env={STUB_LOG="${path.join(world.dir, 'bus.log')}"},default_tools_approval_mode="approve"}`;
+    const { thread, said } = await desk.turn([...flags, '-c', bus], { trap });
+    assert.match(said.trap, locked ? /not permitted.*commondir/ : /^planted$/);
+    const next = await desk.turn([...flags, '-c', bus], { nothing: 'true' }, thread, [callInScript('echo')]);
+    assert.equal(next.code, 0, next.stderr);
+    assert.equal(fs.existsSync(proof), !locked, locked ? 'locked: git keeps its real settings' : 'open: the next turn runs the lead\'s program');
+  }
 });
 
 test('K16: which hosts a lead reaches, and what else opens with the network', needsCodex, async (t) => {

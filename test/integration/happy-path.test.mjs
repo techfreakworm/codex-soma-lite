@@ -6,10 +6,12 @@ import path from 'node:path';
 import { BUS, PACKAGE_ROOT, needsTmux, sleep, waitFor } from '../helpers.mjs';
 import { ask, change, completed, createFleet, goodTurn, harness, readNdjson, report, started } from './support.mjs';
 
+const LOG = 'git log -1 "--format=%G? %an %ae %at %ct %T %B"';
+
 test('a task goes from the queue to a checked branch', needsTmux, async (t) => {
   const fleet = createFleet(t, {
     repo: { sign: true },
-    leads: { 'add-a': [[started, harness(), { tool: 'soma_task' }, report('MILESTONE', { note: 'file written' }), change('a'), { tool: 'soma_checkpoint', args: { note: 'committed' } }, completed({ paths: ['a.txt'] })]] },
+    leads: { 'add-a': [[started, harness(), { tool: 'soma_task' }, report('MILESTONE', { note: 'file written' }), change('a'), { tool: 'soma_checkpoint', args: { note: 'committed' } }, completed({ paths: ['a.txt'] }), { sh: LOG }]] },
   });
   await fleet.enqueue({ id: 'add-a', title: 'Add a.txt', brief: 'Create a.txt. Done when `test -f a.txt` passes.', verify_hint: 'test -f a.txt' });
   assert.equal(fleet.row('add-a').status, 'queued');
@@ -42,6 +44,13 @@ test('a task goes from the queue to a checked branch', needsTmux, async (t) => {
     });
   });
 
+  await t.test('the operator\'s git signed the commit after the checks, and changed nothing else about it', () => {
+    const [before] = fleet.codex.log('shell').filter((entry) => entry.command === LOG);
+    const after = fleet.repo.git('log', '-1', LOG.match(/"(.*)"/)[1], 'soma/add-a');
+    assert.deepEqual([before.output.slice(0, 1), after.slice(0, 1)], ['N', 'G']);
+    assert.equal(after.slice(1).trim(), before.output.slice(1).trim(), 'same people, times, files and message');
+  });
+
   await t.test('only the lead\'s own bus writes the lead\'s stream', () => {
     const own = readNdjson(fleet.file('events/add-a.ndjson')).map((event) => event.type);
     assert.deepEqual(own, ['STARTED', 'HARNESS', 'MILESTONE', 'MILESTONE', 'COMPLETED']);
@@ -59,10 +68,10 @@ test('a task goes from the queue to a checked branch', needsTmux, async (t) => {
   });
 
   await t.test('usage.json follows the formula of the plan', () => {
-    // Eight model requests of 1000 input tokens, 900 of them cached, and 10 output tokens.
+    // Nine model requests of 1000 input tokens, 900 of them cached, and 10 output tokens.
     const usage = fleet.usage('add-a');
-    assert.equal(usage.requests, 8);
-    assert.equal(usage.est_tokens, 8 * (100 + 10 + 90));
+    assert.equal(usage.requests, 9);
+    assert.equal(usage.est_tokens, 9 * (100 + 10 + 90));
   });
 
   await t.test('status, digest and the notification agree', async () => {
@@ -88,6 +97,32 @@ test('a task goes from the queue to a checked branch', needsTmux, async (t) => {
     assert.equal(fleet.events().length, before);
   });
 });
+
+/** Settings for git, as environment variables. */
+const gitSettings = (settings) => Object.fromEntries([
+  ['GIT_CONFIG_COUNT', String(Object.keys(settings).length)],
+  ...Object.entries(settings).flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]]),
+]);
+
+/** What a lead may write and what it can't read. The effect on the real codex is in test/contract. */
+function checkProfile({ soma, ...others }, { gitdir, common, fleet }) {
+  assert.deepEqual(others, {});
+  const { filesystem, ...profile } = soma;
+  assert.deepEqual(profile, { extends: ':workspace' }, 'and no word about a network');
+  const names = (access) => Object.keys(filesystem).filter((name) => filesystem[name] === access);
+  // Single files, because whoever can write the folder can tell git to take its settings from elsewhere.
+  const inGitdir = [
+    'index', 'index.lock', 'HEAD.lock', 'logs/HEAD', 'COMMIT_EDITMSG', 'ORIG_HEAD', 'ORIG_HEAD.lock', 'AUTO_MERGE', 'AUTO_MERGE.lock', 'MERGE_MSG',
+    'CHERRY_PICK_HEAD', 'CHERRY_PICK_HEAD.lock', 'REVERT_HEAD', 'REVERT_HEAD.lock',
+  ];
+  assert.deepEqual(names('write').sort(), [
+    ...inGitdir.map((name) => `${gitdir}/${name}`), `${common}/objects`, `${common}/refs/heads/soma/a`, `${common}/refs/heads/soma/a.lock`, `${common}/logs/refs/heads/soma/a`,
+  ].sort());
+  const denied = names('deny');
+  for (const keys of ['~/.ssh', '~/.aws', '~/.config', '~/.codex', '~/.claude*', '~/.netrc', '~/.npmrc', '~/.gnupg', '~/Library/Keychains']) assert.ok(denied.includes(keys), keys);
+  assert.ok(denied.some((name) => name.startsWith(fleet.world.home)), 'the marker with which every lead\'s sandbox is tried');
+  assert.deepEqual(names('read').sort(), [':slash_tmp', '~/.config/git'], 'git ends when it can\'t read its settings');
+}
 
 test('codex is started exactly as docs/plan.md §4.1 and §4.5 say', needsTmux, async (t) => {
   const fleet = createFleet(t, {
@@ -120,25 +155,14 @@ test('codex is started exactly as docs/plan.md §4.1 and §4.5 say', needsTmux, 
         '--disable apps', '--disable goals', '--disable image_generation', '--disable plugins', '--disable sleep_tool', '--disable unbounded_connection_retries',
         '--ignore-rules', '--ignore-user-config', '--json', '-m gpt-6-luna',
       ]);
-      const { developer_instructions: _, features, ...config } = run.config;
+      const { developer_instructions: _, features, permissions, ...config } = run.config;
       assert.deepEqual(features.code_mode, { direct_only_tool_namespaces: ['mcp__codex_soma'] });
-      // Single files, because whoever can write the folder can tell git to take its settings from elsewhere.
-      const inGitdir = [
-        'index', 'index.lock', 'HEAD.lock', 'logs/HEAD', 'COMMIT_EDITMSG', 'ORIG_HEAD', 'ORIG_HEAD.lock', 'AUTO_MERGE', 'AUTO_MERGE.lock', 'MERGE_MSG',
-        'CHERRY_PICK_HEAD', 'CHERRY_PICK_HEAD.lock', 'REVERT_HEAD', 'REVERT_HEAD.lock',
-      ];
+      checkProfile(permissions, { gitdir, common, fleet });
       assert.deepEqual(config, {
-        model_reasoning_effort: 'low', sandbox_mode: 'workspace-write', approval_policy: 'never',
-        sandbox_workspace_write: {
-          writable_roots: [
-            ...inGitdir.map((name) => `${gitdir}/${name}`), `${common}/objects`, `${common}/refs/heads/soma/a`, `${common}/refs/heads/soma/a.lock`, `${common}/logs/refs/heads/soma/a`,
-          ],
-          exclude_slash_tmp: true,
-        },
+        model_reasoning_effort: 'low', approval_policy: 'never', default_permissions: 'soma',
         shell_environment_policy: {
           set: {
-            TMPPREFIX: `${tmp}/zsh`, GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'gc.auto', GIT_CONFIG_VALUE_0: '0',
-            GIT_CONFIG_KEY_1: 'maintenance.auto', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'core.fsmonitor', GIT_CONFIG_VALUE_2: 'false',
+            TMPPREFIX: `${tmp}/zsh`, ...gitSettings({ 'gc.auto': '0', 'maintenance.auto': 'false', 'core.fsmonitor': 'false', 'commit.gpgsign': 'false', 'tag.gpgsign': 'false' }),
           },
         },
         allow_login_shell: false, agents: { enabled: false }, web_search: 'disabled', skills: { include_instructions: false },
@@ -189,12 +213,12 @@ test('codex is started exactly as docs/plan.md §4.1 and §4.5 say', needsTmux, 
   await t.test('verify runs in the sandbox profile of the plan, and so does git status once a lead has worked', () => {
     const [verify, ...others] = fleet.checks();
     assert.deepEqual(others, []);
-    const rest = fleet.codex.invocations({ command: 'sandbox' }).filter((each) => each.pid !== verify.pid);
-    assert.ok(rest.length > 0 && rest.every((each) => each.run[0] === 'git' && each.run.includes('status')), JSON.stringify(rest.map((each) => each.run)));
-    assert.deepEqual(verify.argv.slice(0, -1), [
-      'sandbox', '-P', 'somaverify', '-c', 'permissions.somaverify={extends=":workspace",filesystem={":slash_tmp"="read"}}',
-      '-C', worktree, '--', '/bin/sh', '-c',
-    ]);
+    assert.ok(fleet.looks().length > 0 && fleet.looks().every(({ run }) => run.includes('status')));
+    const trial = fleet.trials()[0];
+    assert.ok(trial.at < start.at && trial.run.includes('~/.ssh'), 'before the first turn, the runner tries whether the keys are really out of reach');
+    assert.deepEqual([verify.profile, verify.cwd, verify.run.slice(0, 2)], ['soma', worktree, ['/bin/sh', '-c']]);
+    const [lead, own] = [start.config.permissions.soma.filesystem, verify.config.permissions.soma.filesystem];
+    assert.deepEqual(own, Object.fromEntries(Object.entries(lead).filter(([, access]) => access !== 'write')), 'it reads what the lead reads, and writes only in the worktree');
     assert.ok(verify.argv.at(-1).endsWith('test -f "a.txt" && echo \'it is there\''), verify.argv.at(-1));
     assert.equal(verify.tmpdir, tmp);
   });

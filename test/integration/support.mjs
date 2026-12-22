@@ -144,8 +144,13 @@ export function createFleet(t, { leads = {}, script = {}, config = {}, repo: rep
       return stdout.split('\n').filter((line) => line.endsWith(' 0')).map((line) => line.split(' ')[0]).sort();
     },
 
-    /** The verify commands that ran in the sandbox. Our own `git status` runs there too. */
-    checks: () => codex.invocations({ command: 'sandbox' }).filter((entry) => entry.run[0] === '/bin/sh'),
+    /**
+     * What ran in `codex sandbox`: the verify commands, our own looks at the worktree with git, and the trials of whether
+     * denied files are really closed, which get the names of the files as arguments.
+     */
+    checks: () => codex.invocations({ command: 'sandbox' }).filter(({ run }) => run[0] === '/bin/sh' && run.length === 3),
+    looks: () => codex.invocations({ command: 'sandbox' }).filter(({ run }) => run[0] === 'git'),
+    trials: () => codex.invocations({ command: 'sandbox' }).filter(({ run }) => run[0] === '/bin/sh' && run.length > 3),
 
     /**
      * Processes of this fleet whose command line matches, the commands of a lead included if they are ours or node's.

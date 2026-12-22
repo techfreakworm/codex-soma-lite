@@ -64,7 +64,10 @@ test('it is started as docs/plan.md §4.1 says: read-only, outside a repo, with 
     for (const feature of ['apps', 'plugins', 'goals', 'image_generation', 'unbounded_connection_retries']) assert.equal(run.config.features[feature], false, feature);
     assert.equal(run.model, 'gpt-6-luna');
     assert.equal(run.cwd, fleet.world.home);
-    assert.deepEqual([run.config.sandbox_mode, run.config.sandbox_workspace_write?.writable_roots ?? []], ['read-only', []]);
+    const { extends: base, filesystem, network } = run.config.permissions[run.config.default_permissions];
+    assert.deepEqual([base, network], [':read-only', undefined]);
+    assert.deepEqual(Object.values(filesystem).filter((access) => access === 'write'), []);
+    assert.equal(filesystem['~/.ssh'], 'deny');
     assert.deepEqual([run.config.approval_policy, run.config.model_reasoning_effort, run.config.agents, run.config.web_search], ['never', 'low', { enabled: false }, 'disabled']);
     assert.equal(run.config.developer_instructions, fs.readFileSync(path.join(PACKAGE_ROOT, 'prompts/orchestrator.md'), 'utf8'));
     const { env, args, required, default_tools_approval_mode: approval } = run.config.mcp_servers.codex_soma;
@@ -107,7 +110,7 @@ test('only urgent events wake it, and those that come together cost one turn', n
 test('a veto reaches the lead with its next bus reply', needsTmux, async (t) => {
   const fleet = createFleet(t, {
     leads: {
-      orch: [[inbox], { repeat: [inbox, { tool: 'soma_send', args: { lead: 'a', message: 'Take H2 instead: there is a gate to iterate on.' } }] }],
+      orch: [[inbox], [inbox, { tool: 'soma_send', args: { lead: 'a', message: 'Take H2 instead: there is a gate to iterate on.' } }], { repeat: [inbox] }],
       a: [[started, harness({ harness_id: 'H6', budget_class: 'research' }), { hold: 'vetoed' }, { tool: 'soma_checkpoint', args: { note: 'before my first edit' } },
         harness({ harness_id: 'H2', budget_class: 'iterate', max_iterations: 5, supersedes: true }), change('a'), completed()]],
     },

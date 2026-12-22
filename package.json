@@ -1,0 +1,17 @@
+{
+  "name": "codex-soma-lite",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Run a fleet of OpenAI Codex CLI leads from one orchestrator session.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "codex-soma": "bin/codex-soma.mjs"
+  },
+  "scripts": {
+    "test": "node --test \"test/{unit,integration}/**/*.test.mjs\"",
+    "test:contract": "node --test \"test/contract/**/*.test.mjs\""
+  }
+}

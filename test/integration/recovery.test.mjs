@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { killTmux, needsTmux, sleep, waitFor } from '../helpers.mjs';
+import path from 'node:path';
+import { isAlive, killTmux, needsTmux, sleep, waitFor } from '../helpers.mjs';
 import { ask, change, completed, createFleet, goodTurn, harness, started } from './support.mjs';
 
 test('`down` leaves leads working, and `up` picks up what they did', needsTmux, async (t) => {
@@ -48,6 +49,32 @@ test('a second watchdog or a second runner for a lead refuses to start', needsTm
   fleet.codex.release('end');
   await fleet.until('a', 'done');
   assert.equal(fleet.events('LEAD_DEAD').length, 0, 'the first runner was not disturbed');
+});
+
+test('a second fleet on the same tmux socket is turned away, and does nothing to the first', needsTmux, async (t) => {
+  const first = createFleet(t, { leads: { a: [[started, harness(), { hold: 'end' }, change('a'), completed()]] } });
+  await first.enqueue('a');
+  await first.up();
+  await first.event('HARNESS', 'a');
+  const env = { ...first.world.env, CODEX_SOMA_HOME: path.join(first.world.dir, 'second-state') }; // its operator forgot the socket
+  await first.cli(['init'], { env });
+  const { pid: lead } = first.runner('a');
+  const intrude = async (...sessions) => {
+    const { code, stderr } = await first.cli(['up'], { env, expect: null });
+    assert.notEqual(code, 0);
+    assert.match(stderr, /CODEX_SOMA_TMUX_SOCKET/, 'it says what is missing');
+    await first.cli(['down', '--all'], { env, expect: null, timeout: 60_000 });
+    await sleep(1000);
+    assert.deepEqual([first.sessions(), isAlive(lead)], [sessions, true]);
+  };
+  const { pid: watchdog } = JSON.parse(fs.readFileSync(first.file('state/watchdog.json'), 'utf8'));
+  await intrude('lead-a', 'watchdog');
+  assert.ok(isAlive(watchdog));
+  await first.cli(['down']);
+  await intrude('lead-a'); // now it goes on unwatched, and only the name of its session tells
+  await first.up();
+  first.codex.release('end');
+  await first.until('a', 'done');
 });
 
 test('`down --all` stops the leads too, and `up` continues them on their threads', needsTmux, async (t) => {

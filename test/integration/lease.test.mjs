@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { PACKAGE_ROOT } from '../helpers.mjs';
+import { PACKAGE_ROOT, sleep } from '../helpers.mjs';
 import { createFleet, openBus } from './support.mjs';
 
 const ORCHESTRATOR_TOOLS = [
@@ -100,7 +100,7 @@ test('a lease without a sign of life for lease_stale_s is free to take', async (
   const [first, second] = [await openBus(t, fleet, { thread: 'thread-1' }), await openBus(t, fleet, { thread: 'thread-2' })];
   const { lease_seq: seq } = await first.call('soma_adopt');
   assert.equal((await second.call('soma_adopt')).ok, false);
-  await new Promise((resolve) => { setTimeout(resolve, 1300); });
+  await sleep(1300);
   const taken = await second.call('soma_adopt');
   assert.partialDeepStrictEqual(taken, { ok: true, stolen_from: 'thread-1', lease_seq: seq + 1 });
   assert.equal(fleet.events('DEMOTED').length, 1);
@@ -111,7 +111,7 @@ test('the holder\'s own calls keep the lease alive', async (t) => {
   const [first, second] = [await openBus(t, fleet, { thread: 'thread-1' }), await openBus(t, fleet, { thread: 'thread-2' })];
   await first.call('soma_adopt');
   for (let i = 0; i < 4; i += 1) {
-    await new Promise((resolve) => { setTimeout(resolve, 500); });
+    await sleep(500);
     assert.equal((await first.call('soma_inbox')).ok, true);
   }
   assert.equal((await second.call('soma_adopt')).ok, false);

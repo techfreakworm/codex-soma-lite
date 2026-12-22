@@ -19,6 +19,17 @@ import zlib from 'node:zlib';
 export const DEFAULT_USAGE = { input: 1000, cached: 900, output: 10 };
 export const DEFAULT_RATE = { primary: { used_percent: 42, window_minutes: 300, resets_at: 1999999999 }, secondary: null };
 
+/** Replies that make Codex fail, under the names fake-codex uses for the same failures. */
+export const PROVIDER_ERRORS = {
+  'usage-limit': {
+    status: 429, body: { error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'plus', resets_at: 1999999999 } },
+    rate: { primary: { used_percent: 100, window_minutes: 300, resets_at: 1999999999 }, secondary: { used_percent: 60, window_minutes: 10080, resets_at: 1999999000 } },
+  },
+  'rate-limited': { status: 429, body: { error: { type: 'rate_limit_exceeded', code: 'rate_limit_exceeded', message: 'Rate limit reached' } } },
+  auth: { status: 401, body: { error: { type: 'invalid_request_error', code: 'invalid_api_key', message: 'bad credentials' } } },
+  'high-demand': { status: 500, body: { error: { message: 'boom' } } },
+};
+
 // ------------------------------------------------------------------------------------------------------- reply builders
 
 /** The model runs a shell command and sees its output, then `exit=<code>`. */

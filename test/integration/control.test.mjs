@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { isAlive, needsTmux, waitFor } from '../helpers.mjs';
+import path from 'node:path';
+import { isAlive, needsTmux, sleep } from '../helpers.mjs';
 import { ask, change, completed, createFleet, goodTurn, harness, report, started } from './support.mjs';
 
 test('kill ends the lead and everything it runs, and resume continues the same thread', needsTmux, async (t) => {
@@ -117,7 +118,7 @@ test('a turn that stays silent for stall_minutes raises STALLED once and goes on
   await fleet.up();
   const stalled = await fleet.event('STALLED', 'a');
   assert.equal(stalled.payload.kind, 'quiet');
-  await new Promise((resolve) => { setTimeout(resolve, 2000); });
+  await sleep(2000);
   assert.equal(fleet.events('STALLED').length, 1);
   assert.equal(fleet.row('a').status, 'running', 'it may be a long build, so nothing is stopped');
   fleet.codex.release('long-build');
@@ -144,13 +145,9 @@ test('done is final', needsTmux, async (t) => {
   await fleet.up();
   await fleet.until('a', 'done');
   for (const args of [['resume', 'a'], ['kill', 'a', 'too late'], ['send', 'a', 'hello?'], ['answer', 'a', '42']]) await fleet.cli(args, { expect: 3 });
-  const again = await fleet.cli(['enqueue', '--file', fleetFile(fleet, 'a')], { expect: 3 });
+  const file = path.join(fleet.world.dir, 'again.json');
+  fs.writeFileSync(file, JSON.stringify([{ id: 'a', title: 'again', repo: 'app', brief: 'again' }]));
+  const again = await fleet.cli(['enqueue', '--file', file], { expect: 3 });
   assert.match(again.stdout + again.stderr, /duplicate/);
   assert.equal(fleet.row('a').status, 'done');
 });
-
-function fleetFile(fleet, id) {
-  const file = `${fleet.world.dir}/again.json`;
-  fs.writeFileSync(file, JSON.stringify([{ id, title: 'again', repo: 'app', brief: 'again' }]));
-  return file;
-}

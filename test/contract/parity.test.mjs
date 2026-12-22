@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRepo, createWorld, installFakeCodex, isAlive, sleep, waitFor } from '../helpers.mjs';
 import { EXEC_OPTIONS, FEATURES, RESUME_OPTIONS, SANDBOX_OPTIONS } from '../fixtures/fake-codex.mjs';
-import { DEFAULT_RATE, callTool, run as shell, say, startProvider } from '../fixtures/fake-provider.mjs';
+import { DEFAULT_RATE, PROVIDER_ERRORS, callTool, run as shell, say, startProvider } from '../fixtures/fake-provider.mjs';
 import { CODEX, STUB_BUS, needsCodex, pgrep, readLog, rollout, seen, start, threadOf, withFlags } from './support.mjs';
 
 const provider = await startProvider();
@@ -126,15 +126,10 @@ test('the bus gets the same handshake, environment, call metadata and ending', p
   assert.equal(a.order.at(-1), 'SIGTERM');
 });
 
-for (const [kind, reply, seconds] of [
-  ['usage-limit', { status: 429, body: { error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'plus', resets_at: 1999999999 } }, rate: { primary: { used_percent: 100, window_minutes: 300, resets_at: 1999999999 }, secondary: { used_percent: 60, window_minutes: 10080, resets_at: 1999999000 } } }],
-  ['rate-limited', { status: 429, body: { error: { type: 'rate_limit_exceeded', code: 'rate_limit_exceeded', message: 'Rate limit reached' } } }],
-  ['auth', { status: 401, body: { error: { message: 'bad credentials', type: 'invalid_request_error', code: 'invalid_api_key' } } }, 6],
-  ['high-demand', { status: 500, body: { error: { message: 'boom' } } }, 6],
-  ['network', null, 24],
-]) {
+for (const [kind, seconds] of [['usage-limit'], ['rate-limited'], ['auth', 6], ['high-demand', 24], ['network', 24]]) {
   test(`provider failure ${kind}${seconds ? ` (about ${seconds} s)` : ''}`, parity, async (t) => {
-    const limits = reply?.rate ? [{ rate: reply.rate }] : [{ rate: null }];
+    const reply = PROVIDER_ERRORS[kind];
+    const limits = [{ rate: reply?.rate ?? null }];
     const both = twins(t, {
       replies: [() => reply],
       turns: [[...limits, { fail: kind }]],

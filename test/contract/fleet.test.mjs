@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BUS, isAlive, needsTmux, waitFor } from '../helpers.mjs';
-import { callTool, run, say, startProvider, toolOutputs } from '../fixtures/fake-provider.mjs';
+import { PROVIDER_ERRORS, callTool, run, say, startProvider, toolOutputs } from '../fixtures/fake-provider.mjs';
 import { CODEX, STUB_BUS, askAppServer, needsCodex, overrides, realFleet, rollout, start, threadOf } from './support.mjs';
 
 const provider = await startProvider();
@@ -210,14 +210,14 @@ test('K7: a lead whose runner was killed in the middle of a command goes on wher
   assert.equal(fleet.usage('a').requests, 6, 'the request of the killed turn counts');
 });
 
-for (const [name, reply, expected] of [
-  ['usage limit', { status: 429, body: { error: { type: 'usage_limit_reached', message: 'x', plan_type: 'plus', resets_at: 1999999999 } }, rate: { primary: { used_percent: 100, window_minutes: 300, resets_at: 1999999999 }, secondary: { used_percent: 60, window_minutes: 10080, resets_at: 1999999000 } } }, { status: 'parked', reason: 'usage-limit', parked_until: 1999999999000 }],
-  ['401', { status: 401, body: { error: { message: 'bad credentials', type: 'invalid_request_error', code: 'invalid_api_key' } } }, { status: 'failed', class: 'auth' }],
-  ['429', { status: 429, body: { error: { type: 'rate_limit_exceeded', code: 'rate_limit_exceeded', message: 'Rate limit reached' } } }, { status: 'failed', class: 'transient' }],
-  ['500', { status: 500, body: { error: { message: 'boom' } } }, { status: 'failed', class: 'transient' }],
+for (const [name, expected] of [
+  ['usage-limit', { status: 'parked', reason: 'usage-limit', parked_until: 1999999999000 }],
+  ['auth', { status: 'failed', class: 'auth' }],
+  ['rate-limited', { status: 'failed', class: 'transient' }],
+  ['high-demand', { status: 'failed', class: 'transient' }],
 ]) {
-  test(`K8: ${name} from the provider`, needs, async (t) => {
-    const fleet = realFleet(t, provider, { config: { retry_delays_s: [0] }, replies: () => reply });
+  test(`K8: ${name}, from the provider to the row`, needs, async (t) => {
+    const fleet = realFleet(t, provider, { config: { retry_delays_s: [0] }, replies: () => PROVIDER_ERRORS[name] });
     await fleet.enqueue('a');
     await fleet.up();
     const row = await fleet.until('a', expected.status, LONG);

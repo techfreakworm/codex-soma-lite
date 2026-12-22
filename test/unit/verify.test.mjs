@@ -280,18 +280,6 @@ test('a gate that cannot run says why instead of vanishing', async () => {
   assert.match(task.gate().message, /worktree .* is gone/);
 });
 
-test('a worker for a task that is not being checked any more only puts back what a check had moved', async () => {
-  const note = path.join(world.dir, 'not-checked');
-  const task = await completing({ verify_hint: `touch ${note}` });
-  const { aside } = paths(world.home).lead(task.id);
-  fs.mkdirSync(path.join(aside, 'files'), { recursive: true });
-  fs.writeFileSync(path.join(aside, 'files/draft.log'), 'mine\n');
-  fs.writeFileSync(path.join(aside, 'list'), ['.', '1', 'draft.log'].map((part) => `${part}\0`).join(''));
-  updateFleet(world.home, (fleet) => { getRow(fleet, task.id).status = 'killed'; });
-  await runGate({ home: world.home, id: task.id });
-  assert.deepEqual([fs.readFileSync(path.join(task.tree.dir, 'draft.log'), 'utf8'), fs.existsSync(aside), fs.existsSync(note)], ['mine\n', false, false]);
-});
-
 test('a row that is no longer completing has nothing to check', async () => {
   const task = await completing();
   updateFleet(world.home, (fleet) => { getRow(fleet, task.id).status = 'killed'; });

@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRepo, world } from '../helpers.mjs';
-import { ignoredFiles, putAside, putBack, recordSetup } from '../../lib/aside.mjs';
-import { dirtyFiles, prepare } from '../../lib/worktree.mjs';
+import { CLI, createRepo, world } from '../helpers.mjs';
+import { giveBack, ignoredFiles, isAside, putAside, putBack, recordSetup } from '../../lib/aside.mjs';
+import { run } from '../../lib/codex.mjs';
+import { realDeps, withLock } from '../../lib/fsutil.mjs';
+import { paths } from '../../lib/paths.mjs';
+import { dirtyFiles, prepare, recordTree } from '../../lib/worktree.mjs';
 
 // A stand-in for `codex sandbox … -- command`, which runs the command without a sandbox and notes what it may write.
 const profiles = path.join(world.dir, 'profiles');
@@ -30,7 +33,7 @@ async function scene({ files = {} } = {}) {
   const there = () => fs.readdirSync(tree.dir, { recursive: true, withFileTypes: true }).map((e) => path.relative(tree.dir, path.join(e.parentPath, e.name))).filter((name) => name !== '.git').sort();
   const all = () => there().map((name) => { const s = fs.lstatSync(at(name)); return [name, s.isDirectory() ? 'dir' : `${s.mode} ${s.mtimeMs} ${s.isSymbolicLink() ? fs.readlinkSync(at(name)) : fs.readFileSync(at(name), 'utf8')}`]; });
   const head = async () => repo.git('-C', tree.dir, 'rev-parse', 'HEAD');
-  return { repo, tree, at, put, there, all, files: files_, sandbox, aside: async () => putAside(tree, { ...files_, commit: await head(), sandbox }), back: () => putBack(tree, { ...files_, sandbox }) };
+  return { id, repo, tree, at, put, there, all, files: files_, sandbox, head, aside: async () => putAside(tree, { ...files_, commit: await head(), sandbox }), back: () => putBack(tree, { ...files_, sandbox }) };
 }
 const CLEAN = ['.env', '.gitignore', 'README.md', 'node_modules', 'node_modules/dep', 'node_modules/dep/index.js', 'node_modules/dep/lib', 'node_modules/dep/lib/deep.js', 'node_modules/link.js', 'src', 'src/main.js'];
 
@@ -101,6 +104,34 @@ test('whoever comes after a crash can put everything back, wherever it happened'
   assert.deepEqual(s.all(), before);
   await s.back();
   assert.deepEqual(s.all(), before, 'and doing it twice does no harm');
+});
+
+test('whoever comes next gives back what a check that was killed had moved, but only one at a time', async () => {
+  const s = await scene();
+  recordTree(world.home, s.id, s.tree);
+  const files = paths(world.home).lead(s.id);
+  for (let i = 0; i < 300; i += 1) s.put(`src/${i}.log`, `result ${i}\n`);
+  const before = s.all();
+  const aside = async () => putAside(s.tree, { record: s.files.record, aside: files.aside, commit: await s.head(), sandbox: s.sandbox });
+  const give = (deps) => giveBack({ home: world.home, id: s.id, env: world.env }, deps);
+  await give(); // nothing to do
+
+  await aside();
+  let clock = Date.now();
+  const deps = { ...realDeps, now: () => clock, sleepSync: (ms) => { clock += ms; } }; // so that nobody waits here
+  await withLock(files.gateLock, async () => {
+    await assert.rejects(give(deps), { code: 'E_ASIDE', message: new RegExp(`${s.id}.*They are in ${files.aside}/files: `) }, 'a check is at work, and would take them for its own');
+  });
+  assert.ok(isAside(files));
+
+  // Three at once, as after a night in which the Mac slept. One would delete what the other has just put back.
+  const settings = paths(world.home).config;
+  fs.writeFileSync(settings, '{ oops'); // no reason to keep somebody's files
+  const all = await Promise.all([1, 2, 3].map(() => run(process.execPath, [CLI, 'gate', s.id, '--put-back'], { env: { ...world.env, CODEX_SOMA_HOME: world.home } })));
+  fs.rmSync(settings);
+  assert.deepEqual(all.map(({ code }) => code), [0, 0, 0], all.map(({ stderr }) => stderr).join(''));
+  assert.deepEqual(s.all(), before);
+  assert.ok(!isAside(files) && !fs.existsSync(files.aside));
 });
 
 test('names that macOS writes in another way than git are still the same files', async () => {

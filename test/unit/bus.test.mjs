@@ -5,7 +5,8 @@ import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { BUS, waitFor, world } from '../helpers.mjs';
+import { BUS, isAlive, waitFor, world } from '../helpers.mjs';
+import { processDeps, run } from '../../lib/codex.mjs';
 import { SomaError, ensureTree, paths } from '../../lib/paths.mjs';
 import { readJson, realDeps, writeJsonAtomic } from '../../lib/fsutil.mjs';
 import { EVENT_TYPES, appendEvent, readStream, unread } from '../../lib/events.mjs';
@@ -35,7 +36,7 @@ function newHome(tasks = {}, config = {}) {
 /** A clock that only sleeping moves, and no terminal. `onSleep` runs before each sleep returns. */
 function fakeDeps({ onSleep = () => {}, ...extra } = {}) {
   const deps = {
-    ...realDeps, clock: T, log: () => {}, ppid: 77, env: {}, ttyOf: async () => null, paneTty: async () => null,
+    ...processDeps, clock: T, log: () => {}, ppid: 77, env: {}, ttyOf: async () => null, paneTty: async () => null,
     now: () => deps.clock,
     sleep: async (ms, { signal } = {}) => { await onSleep(deps); if (!signal?.aborted) deps.clock += ms; },
     ...extra,
@@ -733,16 +734,34 @@ test('a lead whose runner died but whose codex is still running is not declared 
 
 test('a lead whose checks are running is stopped by the watchdog, which started them', async () => {
   const start = realDeps.pidStart(process.pid);
-  for (const [gate, expected] of [
+  for (const [gate, expected, aside] of [
     [{ state: 'running', pid: process.pid, start }, 'stopping'], [{ state: 'starting', at: T - 1000 }, 'stopping'],
-    [{ state: 'running', pid: 999_999, start: 5 }, 'killed'], [{ state: 'starting', at: T - 600_000 }, 'killed'], [{ state: 'done' }, 'killed'], [null, 'killed'],
+    [{ state: 'running', pid: 999_999, start: 5 }, 'stopping'], // what it had started may live on
+    [{ state: 'done' }, 'killed'], [{ state: 'stopped' }, 'killed'], [null, 'killed'], [{ state: 'error' }, 'stopping', true], // files of the lead are not back
   ]) {
     const home = newHome({ a: 'completing' });
-    if (gate) writeJsonAtomic(paths(home).lead('a').gate, gate);
+    const files = paths(home).lead('a');
+    if (gate) writeJsonAtomic(files.gate, gate);
+    if (aside) { mkdirSync(files.aside, { recursive: true }); writeFileSync(join(files.aside, 'list'), ''); }
     const { tool } = await holder(home);
     assert.equal((await tool('soma_kill', { lead: 'a', reason: 'x' })).status, expected, JSON.stringify(gate));
     assert.equal(existsSync(paths(home).lead('a').stop), expected === 'stopping');
   }
+});
+
+test('soma_kill also ends what a finished lead has left running, and only then', async (t) => {
+  const home = newHome({ a: 'failed' });
+  const { tool, no } = await holder(home);
+  assert.match(await no('BAD_STATE', 'soma_kill', { lead: 'a', reason: 'x' }), /already failed/);
+  const code = "const c = require('node:child_process').spawn('sleep', ['60'], { detached: true, stdio: 'ignore' }); console.log(c.pid); c.unref();";
+  const pid = Number((await run(process.execPath, ['-e', code])).stdout);
+  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* it is gone */ } });
+  writeJsonAtomic(paths(home).lead('a').runner, { pid: 999_999, start: 5, codex: null, children: [{ pid, start: realDeps.pidStart(pid) }] });
+  const { status, ended } = await tool('soma_kill', { lead: 'a', reason: 'something of it still runs' });
+  assert.deepEqual([status, ended], ['failed', 1]);
+  assert.equal(isAlive(pid), false);
+  assert.equal(readStream(home, 'fleet').at(-1).type, 'KILLED');
+  await no('BAD_STATE', 'soma_kill', { lead: 'a', reason: 'x' });
 });
 
 test('soma_resume puts a stopped lead back in the queue, with a note', async () => {
@@ -874,12 +893,12 @@ test('trouble with the state has its own codes, and an unknown failure is still 
   assert.match(await no('CORRUPT_STATE', 'soma_send', { lead: 'a', message: 'x' }), /fleet\.json/);
 });
 
-test('the controls work for the CLI too, without a lease and under the operator\'s name', () => {
+test('the controls work for the CLI too, without a lease and under the operator\'s name', async () => {
   const home = newHome({ a: 'queued' });
   const controls = createControls({ home, by: 'operator', deps: fakeDeps() });
-  assert.equal(controls.kill({ lead: 'a', reason: 'x' }).status, 'killed');
+  assert.equal((await controls.kill({ lead: 'a', reason: 'x' })).status, 'killed');
   assert.equal(readStream(home, 'fleet')[0].payload.by, 'operator');
-  assert.throws(() => controls.kill({ lead: 'a', reason: 'x' }), (e) => e instanceof SomaError && e.code === 'E_BAD_STATE');
+  await assert.rejects(controls.kill({ lead: 'a', reason: 'x' }), (e) => e instanceof SomaError && e.code === 'E_BAD_STATE');
 });
 
 // ------------------------------------------------------------------------------------------------------------- process

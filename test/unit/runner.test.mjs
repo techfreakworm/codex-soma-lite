@@ -467,6 +467,22 @@ test('a new runner ends what a dead one left behind and continues the thread', a
   assert.match(promptOf(lead.call(1)), /You were interrupted/);
 });
 
+test('a runner that is in trouble takes its codex along: nobody else would count what it uses', async () => {
+  const file = paths(world.home).fleet;
+  const codexOf = (lead) => fs.existsSync(lead.files.runner) && JSON.parse(fs.readFileSync(lead.files.runner, 'utf8')).codex;
+  // While codex says something, and while it is silent and only the meter looks.
+  for (const moment of [(lead) => codexOf(lead), (lead) => lead.row().thread_id && codexOf(lead)]) {
+    const lead = play([[{ sleep: 60_000 }]]);
+    const good = fs.readFileSync(file);
+    const ending = assert.rejects(lead.start(), { code: 'E_CORRUPT' });
+    const { pid } = await waitFor(() => moment(lead), { what: 'codex' });
+    fs.writeFileSync(file, good.subarray(0, 25));
+    await ending;
+    assert.equal(isAlive(pid), false);
+    fs.writeFileSync(file, good);
+  }
+});
+
 test('whatever a lead has started ends with it, also when it has moved away and has another parent', async () => {
   const note = path.join(world.dir, 'moved.pid');
   // Below codex for a moment, which is when the meter sees it. Then its parent is gone, and it works at the top of the disk.

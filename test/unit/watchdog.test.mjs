@@ -18,7 +18,7 @@ const MIN = 60_000;
 function scene(t, ids, settings = {}) {
   const w = createWorld({ t, label: 'watchdog' });
   const p = paths(w.home);
-  const s = { p, home: w.home, now: START, alive: new Map(), launched: [], gates: [], toasts: [], wakes: [], swept: [], told: [], sessions: [], wakeResult: { delivered: true, why: 'typed' } };
+  const s = { p, home: w.home, now: START, alive: new Map(), launched: [], gates: [], toasts: [], wakes: [], cleaned: [], back: [], told: [], sessions: [], wakeResult: { delivered: true, why: 'typed' } };
   s.configure = (more) => writeJsonAtomic(p.config, { repos: { app: { path: w.dir } }, admission_stagger_s: 0, ...settings, ...more });
   s.configure({});
   s.enqueue = (...names) => updateFleet(w.home, (fleet) => enqueue(fleet, names.map((id) => ({ id, title: `T ${id}`, repo: 'app', brief: 'b' })), loadConfig(w.home).config, s.now));
@@ -35,8 +35,8 @@ function scene(t, ids, settings = {}) {
     isAlive: (pid) => pid === process.pid || s.alive.has(pid), pidStart: (pid) => (pid === process.pid ? 1 : s.alive.get(pid) ?? null),
     tmux: { list: async () => s.sessions, capture: async (name) => `last words of ${name}` },
     kill: (pid, signal) => { s.told.push([pid, signal]); },
-    launchRunner: async (id) => { s.launched.push(id); }, startGate: async (id) => { s.gates.push(id); }, launchOrch: async () => { s.launched.push('orch'); },
-    endLeftovers: async ({ known, places }) => { s.swept.push(...known.map(({ pid }) => pid)); s.searched = places; return []; },
+    launchRunner: async (id) => { s.launched.push(id); }, startGate: async (id, { onlyPutBack } = {}) => { (onlyPutBack ? s.back : s.gates).push(id); }, launchOrch: async () => { s.launched.push('orch'); },
+    endAll: async (files) => { s.cleaned.push(path.basename(files.dir)); return { ended: [], left: [] }; },
     toast: async (toast) => { s.toasts.push(toast); return true; }, wake: async (call) => { s.wakes.push(call.text); return s.wakeResult; },
   };
   s.tick = async (after = 0) => { s.now += after; const result = await tick(s.deps); assert.deepEqual(result.errors, []); return result; };
@@ -138,10 +138,8 @@ test('a dead runner is revived after 1, 5 and 15 minutes, and then given up', as
 test('a lead that is given up leaves nothing running', async (t) => {
   const s = scene(t, ['a'], { revive: { max: 0, cooldown_s: [1] } });
   await s.tick();
-  s.file('a', 'runner', { pid: 101, start: 5000, phase: 'turn', beat: s.now, codex: { pid: 201, start: 5000 }, children: [{ pid: 202, start: 5000 }] });
-  s.set('a', 'running', { worktree: '/w/a' });
   await s.tick(MIN);
-  assert.deepEqual([s.row('a').status, s.types().includes('GAVE_UP'), s.swept, s.searched], ['failed', true, [201, 202], ['/w/a', s.p.lead('a').tmp]]);
+  assert.deepEqual([s.row('a').status, s.types().includes('GAVE_UP'), s.cleaned], ['failed', true, ['a']]);
 });
 
 test('nobody is declared dead while tmux cannot be read, or while the process is there', async (t) => {
@@ -174,12 +172,10 @@ test('a runner that was shut down, or died while waiting, comes back without usi
 test('a stop that finds no runner is carried out by the watchdog', async (t) => {
   const s = scene(t, ['a']);
   s.set('a', 'running', { launched_at: START - MIN });
-  s.file('a', 'runner', { pid: 77, start: 1, phase: 'turn', codex: { pid: 78, start: 1 }, children: [{ pid: 79, start: 1 }] });
+  s.file('a', 'runner', { pid: 77, start: 1, phase: 'turn' });
   s.file('a', 'stop', {});
   await s.tick();
-  assert.equal(s.row('a').status, 'killed');
-  assert.deepEqual(s.swept, [78, 79]);
-  assert.deepEqual(s.launched, []);
+  assert.deepEqual([s.row('a').status, s.cleaned, s.launched], ['killed', ['a'], []]);
 });
 
 // ---------------------------------------------------------------------------------------------------------------- gate
@@ -292,7 +288,7 @@ test('a worker that is slow to start is waited for, and not joined by a second o
   await s.tick(1000);
   assert.deepEqual(s.gates, ['a', 'a'], 'now it is gone');
   await s.tick(10 * MIN);
-  assert.deepEqual(s.gates, ['a', 'a', 'a'], 'and one that hangs is given up some time');
+  assert.deepEqual([s.gates, s.cleaned], [['a', 'a', 'a'], ['a', 'a']], 'and one that hangs is ended some time');
 });
 
 test('checks that cannot be run are tried three times', async (t) => {
@@ -324,10 +320,9 @@ test('checks that were interrupted start again, as often as it takes', async (t)
 
 test('a worker that was killed leaves its sandbox behind, which is ended before the next one starts', async (t) => {
   const s = completing(t);
-  s.set('a', 'completing', { worktree: '/w/a' });
   s.verdict({ state: 'running', pid: 300, start: 5000 });
   await s.tick();
-  assert.deepEqual([s.swept, s.searched, s.gates], [[300], ['/w/a', s.p.lead('a').tmp], ['a']]);
+  assert.deepEqual([s.cleaned, s.gates], [['a'], ['a']]);
 });
 
 test('a lead that starts again is checked again, whatever an earlier check said', async (t) => {
@@ -357,15 +352,66 @@ test('a check that has to stop is asked first, because it has moved files of the
   await s.tick(1000);
   assert.deepEqual([s.row('a').status, s.row('a').reason, s.gates], ['killed', 'enough', []]);
 
-  // One that does not listen is ended, and another worker puts the files back.
-  s.set('a', 'completing');
-  s.alive.set(301, 5000);
+});
+
+/** A check that does not listen, or was killed, with files of the lead still aside. */
+function cutShort(t) {
+  const s = scene(t, ['a']);
+  s.set('a', 'completing', { worktree: '/w/a' });
   s.file('a', 'gate', { state: 'running', round: 1, launched_at: null, tries: 1, pid: 301, start: 5000 });
-  s.file('a', 'stop', { reason: 'enough' });
+  s.list = path.join(s.p.lead('a').aside, 'list');
   fs.mkdirSync(s.p.lead('a').aside, { recursive: true });
+  fs.writeFileSync(s.list, '');
+  return s;
+}
+
+test('a task is only over once the files that a check had moved are back', async (t) => {
+  const s = cutShort(t);
+  s.alive.set(301, 5000);
+  s.file('a', 'stop', { reason: 'enough' });
+  s.deps.startGate = async (id, { onlyPutBack }) => { assert.ok(onlyPutBack, 'nothing may be checked any more'); s.back.push(id); s.alive.set(302, 6000); return { pid: 302, start: 6000 }; };
   await s.tick();
   await s.tick(MIN);
-  assert.deepEqual([s.row('a').status, s.swept, s.gates], ['killed', [301], ['a']]);
+  await s.tick(1000);
+  assert.deepEqual([s.cleaned.includes('a'), s.back, s.row('a').status], [true, ['a'], 'completing'], 'one worker is enough, and it is waited for');
+  s.alive.delete(302);
+  fs.rmSync(s.list);
+  await s.tick(1000);
+  assert.deepEqual([s.row('a').status, s.row('a').reason, s.back], ['killed', 'enough', ['a']]);
+  assert.ok(!s.types().includes('WATCHDOG_ERROR'));
+});
+
+test('when the files can\'t be put back, somebody is told where they are', async (t) => {
+  const s = cutShort(t);
+  s.file('a', 'gate', { state: 'error', round: 1, launched_at: null, tries: 3, message: 'git broke', at: s.now });
+  for (let i = 0; i < 5; i += 1) await s.tick(1000);
+  assert.deepEqual([s.row('a').status, s.back], ['failed', ['a', 'a', 'a']]);
+  const said = s.events().filter(([type]) => type === 'WATCHDOG_ERROR');
+  assert.deepEqual([said.length, said[0][1]], [1, 'a']);
+  assert.ok(said[0][2].error.includes(path.join(s.p.lead('a').aside, 'files')), said[0][2].error);
+});
+
+test('work whose repository is not in the settings waits for somebody, takes no slot, and is checked when it is back', async (t) => {
+  const s = scene(t, ['a', 'b', 'c'], { max_leads: 1 });
+  const settings = readJson(s.p.config);
+  s.set('a', 'completing');
+  s.file('a', 'gate', { state: 'error', round: 1, launched_at: null, tries: 3, message: 'its repository went away while it was being checked', at: s.now });
+  s.set('b', 'queued', { repo: 'other' });
+  s.set('c', 'failed');
+  writeJsonAtomic(s.p.config, { ...settings, repos: { other: settings.repos.app } });
+  await s.tick(MIN);
+  await s.tick(MIN);
+  assert.deepEqual([s.row('a').status, s.row('a').reason, s.gates, s.launched], ['completing', 'unknown-repo', [], ['b']]);
+  assert.deepEqual(s.events().filter(([type]) => type === 'STALLED'), [['STALLED', 'a', { kind: 'unknown-repo', repo: 'app' }]], 'said once');
+  assert.deepEqual(s.toasts.find(({ title }) => /can't be checked/.test(title)), { title: 'codex-soma: a can\'t be checked', body: 'its repository "app" is no longer in the settings' });
+  writeJsonAtomic(s.p.config, settings);
+  await s.tick(1000);
+  assert.deepEqual([s.row('a').status, s.row('a').reason, s.gates], ['completing', null, ['a']], 'whatever went wrong before');
+  s.set('a', 'completing', { reason: 'unknown-repo' });
+  s.file('a', 'stop', { reason: 'enough' });
+  writeJsonAtomic(s.p.config, { ...settings, repos: {} });
+  await s.tick(1000);
+  assert.equal(s.row('a').status, 'killed', 'and nobody has to put it back only to get rid of the task');
 });
 
 // ------------------------------------------------------------------------------------------- parked, limits and budgets

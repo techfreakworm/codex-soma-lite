@@ -191,7 +191,7 @@ test('runCodex hands over events in order, keeps the raw stream and the end of s
   const seen = [];
   const run = runCodex({ argv: ['exec', 'x'], env, cwd: world.dir, onEvent: (event) => seen.push(event.kind), ...files('ok') });
   assert.ok(run.pid > 0);
-  assert.deepEqual(await run.done, { exitCode: 3, signal: null, stderr: 'warned exec x', stopped: null });
+  assert.deepEqual(await run.done, { exitCode: 3, signal: null, stderr: 'warned exec x', stopped: null, trouble: null });
   assert.deepEqual(seen, ['thread', 'completed', 'notice']);
   assert.equal(fs.readFileSync(files('ok').turnsFile, 'utf8').split('\n').length, 5);
   assert.equal(fs.readFileSync(files('ok').stderrFile, 'utf8'), 'warned exec x\n');
@@ -206,7 +206,17 @@ test('a missing codex is an ordinary result, not an exception', async () => {
 test('stop interrupts first, and remembers that it did', async () => {
   const env = fakeBinary('polite', "process.on('SIGINT', () => process.exit(1)); console.log('{\"type\":\"turn.started\"}'); setInterval(() => {}, 1000);");
   const run = runCodex({ argv: [], env, cwd: world.dir, onEvent: () => run.stop('budget'), ...files('polite') });
-  assert.deepEqual(await run.done, { exitCode: 1, signal: null, stderr: '', stopped: 'budget' });
+  assert.deepEqual(await run.done, { exitCode: 1, signal: null, stderr: '', stopped: 'budget', trouble: null });
+});
+
+test('codex is stopped when nobody can write down or act on what it says', async () => {
+  const env = fakeBinary('talks', "process.on('SIGINT', () => process.exit(1)); setInterval(() => console.log('{\"type\":\"turn.started\"}'), 20);");
+  const start = (more) => runCodex({ argv: [], env, cwd: world.dir, ...files('talks'), ...more }).done;
+  const full = await start({ turnsFile: world.dir }); // as good as a full disk
+  assert.deepEqual([full.stopped, full.trouble.code], ['trouble', 'EISDIR']);
+  let seen = 0;
+  const broken = await start({ onEvent: () => { seen += 1; throw new Error('fleet.json is damaged'); } });
+  assert.deepEqual([broken.stopped, broken.trouble.message, seen], ['trouble', 'fleet.json is damaged', 1]);
 });
 
 test('stop kills a codex that ignores it, and the command it left in a process group of its own', async () => {

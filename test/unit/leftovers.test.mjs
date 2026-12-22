@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createWorld, isAlive, sleep } from '../helpers.mjs';
+import { processDeps, run } from '../../lib/codex.mjs';
+import { pidStart, writeJsonAtomic } from '../../lib/fsutil.mjs';
+import { endAll, logTo } from '../../lib/leftovers.mjs';
+import { paths } from '../../lib/paths.mjs';
+
+/** A lead with a worktree, and processes without a parent. */
+function scene(t) {
+  const w = createWorld({ t, label: 'leftovers' });
+  const files = paths(w.home).lead('a');
+  const tree = path.join(w.dir, 'tree');
+  for (const dir of [tree, files.tmp]) fs.mkdirSync(dir, { recursive: true });
+  writeJsonAtomic(files.tree, { dir: tree });
+  const orphan = async (cwd, program = 'sleep', args = ['60']) => {
+    const code = `const c = require('node:child_process').spawn(${JSON.stringify(program)}, ${JSON.stringify(args)}, { cwd: ${JSON.stringify(cwd)}, detached: true, stdio: 'ignore' }); console.log(c.pid); c.unref();`;
+    const pid = Number((await run(process.execPath, ['-e', code], { env: w.env })).stdout);
+    t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* it is gone */ } });
+    return pid;
+  };
+  return { w, files, tree, orphan, of: (pid) => ({ pid, start: pidStart(pid) }) };
+}
+const pids = (list) => list.map(({ pid }) => pid).sort();
+
+test('what a lead has left ends, whether somebody wrote it down or not', async (t) => {
+  const s = scene(t);
+  const [codex, moved, inTree, inTmp, elsewhere] = [await s.orphan(s.w.dir), await s.orphan('/'), await s.orphan(s.tree), await s.orphan(s.files.tmp), await s.orphan(s.w.dir)];
+  writeJsonAtomic(s.files.runner, { pid: 4_000_000, start: Date.now() - 60_000, codex: s.of(codex), children: [s.of(moved)] });
+  const log = path.join(s.w.dir, 'a.log');
+  const { ended, left } = await endAll(s.files, { say: logTo(log) });
+  assert.deepEqual([pids(ended), left], [[codex, moved, inTree, inTmp].sort(), []]);
+  assert.deepEqual([codex, moved, inTree, inTmp, elsewhere].map(isAlive), [false, false, false, false, true], 'gone by the time that it says so');
+  const said = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(said.length, 4, 'and each one is named once');
+  assert.ok(said.some((line) => line === `ended a leftover process: ${inTree} /bin/sleep in ${fs.realpathSync(s.tree)}`), said.join('\n'));
+  assert.deepEqual(await endAll(s.files), { ended: [], left: [], unsure: null });
+});
+
+test('nothing has to be readable for it but the folders', async (t) => {
+  const s = scene(t);
+  const pid = await s.orphan(s.tree);
+  fs.writeFileSync(s.files.runner, '{ oops');
+  assert.deepEqual(pids((await endAll(s.files)).ended), [pid]);
+  assert.deepEqual(await endAll(paths(s.w.home).lead('never-started')), { ended: [], left: [], unsure: null });
+});
+
+test('a check that was cut short is ended as well, but never the one who calls', async (t) => {
+  const s = scene(t);
+  const [worker, server] = [await s.orphan('/'), await s.orphan(s.tree)];
+  writeJsonAtomic(s.files.gate, { state: 'running', ...s.of(worker) });
+  assert.deepEqual(pids((await endAll(s.files)).ended), [worker, server].sort());
+  writeJsonAtomic(s.files.gate, { state: 'done', ...s.of(await s.orphan('/')) });
+  assert.deepEqual((await endAll(s.files)).ended, [], 'that one had ended, and its pid is somebody else\'s by now');
+  writeJsonAtomic(s.files.gate, { state: 'running', ...s.of(process.pid) });
+  await endAll(s.files);
+  assert.ok(true, 'and we are still here');
+});
+
+test('what was started after the time that is asked about may be somebody else\'s', async (t) => {
+  const s = scene(t);
+  writeJsonAtomic(s.files.runner, { pid: 4_000_000, start: Date.now() - 60_000, codex: null, children: [] });
+  const early = await s.orphan(s.tree);
+  await sleep(3100); // start times are whole seconds
+  const until = Date.now() - 2050;
+  const late = await s.orphan(s.tree);
+  assert.deepEqual(pids((await endAll(s.files, { until })).ended), [early]);
+  assert.ok(isAlive(late));
+});
+
+test('it looks again, because a program can start another one in that moment, and says what it could not end', async (t) => {
+  const s = scene(t);
+  const looks = [];
+  let there = [31, 32];
+  const row = (pid) => `${pid} 1 Tue Dec 22 10:00:00 2026 ${process.getuid()} node\n`;
+  const deps = {
+    ...processDeps, now: () => Date.parse('2026-12-22T10:01:00Z'), sleep: async (ms) => { looks.push(ms); }, pidStart: () => Date.parse('2026-12-22T10:00:00Z'),
+    ps: async () => there.map(row).join(''), whereabouts: async (list) => Object.fromEntries(list.map((pid) => [pid, { cwd: fs.realpathSync(s.tree), program: '/usr/bin/node' }])),
+    kill: (pid) => { there = there.filter((one) => one !== pid); if (pid === 31) there.push(33); },
+  };
+  const { ended, left } = await endAll(s.files, {}, deps);
+  assert.deepEqual([pids(ended), left, looks.length], [[31, 32, 33], [], 2]);
+  there = [31];
+  const stuck = await endAll(s.files, {}, { ...deps, kill: () => {} });
+  assert.deepEqual([pids(stuck.ended), pids(stuck.left)], [[31], [31]], 'nobody may say then that it has stopped');
+});
+
+test('when nobody could look, nobody says that nothing is left; what is known ends all the same', async (t) => {
+  const s = scene(t);
+  const codex = await s.orphan('/');
+  writeJsonAtomic(s.files.runner, { pid: 4_000_000, start: Date.now() - 60_000, codex: s.of(codex), children: [] });
+  let failures = Infinity;
+  const said = [];
+  const deps = { ...processDeps, sleep: async () => {}, whereabouts: async (pids) => { if (failures > 0) { failures -= 1; throw new Error('lsof took too long'); } return processDeps.whereabouts(pids); } };
+  const pid = await s.orphan(s.tree);
+  const { left, unsure } = await endAll(s.files, { say: (line) => said.push(line) }, deps);
+  assert.deepEqual([left, unsure, isAlive(codex), isAlive(pid)], [[], 'lsof took too long', false, true]);
+  assert.match(said.at(-1), /nobody could look.*lsof took too long/);
+  failures = 2;
+  assert.deepEqual([(await endAll(s.files, {}, deps)).unsure, isAlive(pid)], [null, false], 'and it tries again, because that may pass');
+});
+
+test('whoever calls it from inside the folder of a lead does not end himself, nor what is above him', async (t) => {
+  const s = scene(t);
+  // A shell that lost its terminal has no parent. The operator types `codex-soma kill` in it, inside the worktree.
+  const note = path.join(s.w.dir, 'said');
+  const script = `import { endAll } from ${JSON.stringify(path.resolve('lib/leftovers.mjs'))}; import { paths } from ${JSON.stringify(path.resolve('lib/paths.mjs'))};
+    import fs from 'node:fs'; const { ended } = await endAll(paths(${JSON.stringify(s.w.home)}).lead('a')); fs.writeFileSync(${JSON.stringify(note)}, JSON.stringify(ended));`;
+  fs.writeFileSync(path.join(s.w.dir, 'inside.mjs'), script);
+  const shell = await s.orphan(s.tree, '/bin/sh', ['-c', `${process.execPath} ${path.join(s.w.dir, 'inside.mjs')}; echo $? > ${note}.code; sleep 60`]);
+  for (let i = 0; i < 100 && !fs.existsSync(`${note}.code`); i += 1) await sleep(100);
+  assert.deepEqual([fs.readFileSync(note, 'utf8'), fs.readFileSync(`${note}.code`, 'utf8').trim(), isAlive(shell)], ['[]', '0', true]);
+});

@@ -7,7 +7,7 @@ import { CLI, createRepo, createWorld, needsTmux, sleep, waitFor } from '../help
 import { run } from '../../lib/codex.mjs';
 import { appendEvent, readStream } from '../../lib/events.mjs';
 import { getRow, readFleet, updateFleet } from '../../lib/fleet.mjs';
-import { pidStart, readJson, writeJsonAtomic } from '../../lib/fsutil.mjs';
+import { pidStart, readJson, withLock, writeJsonAtomic } from '../../lib/fsutil.mjs';
 import { pending } from '../../lib/mailbox.mjs';
 import { paths } from '../../lib/paths.mjs';
 import { createTmux } from '../../lib/tmux.mjs';
@@ -202,6 +202,23 @@ test('an instruction reaches whoever holds the fleet', async (t) => {
   assert.match(await s.ok('tell', 'two'), /passed on to the session/);
 });
 
+/** A process without a parent, as codex leaves them behind when it is killed. */
+async function orphan(t, s, cwd = '/') {
+  const code = `const c = require('node:child_process').spawn('sleep', ['60'], { cwd: ${JSON.stringify(cwd)}, detached: true, stdio: 'ignore' }); console.log(c.pid); c.unref();`;
+  const pid = Number((await run(process.execPath, ['-e', code], { env: s.w.env })).stdout);
+  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* it is gone */ } });
+  return { pid, start: pidStart(pid) };
+}
+/** A worktree of a task, as far as the clean-up is concerned. */
+function treeOf(s, id) {
+  const dir = path.join(s.w.home, 'worktrees/app', id);
+  fs.mkdirSync(dir, { recursive: true });
+  writeJsonAtomic(s.p.lead(id).tree, { dir });
+  return dir;
+}
+const tasks = (...ids) => JSON.stringify(ids.map((id) => ({ id, title: 'x', repo: 'app', brief: 'x' })));
+const DEAD = { pid: 4_000_000, start: 1, phase: 'turn', beat: 1, codex: null, children: [] };
+
 test('kill works with damaged settings', async (t) => {
   const s = scene(t);
   await s.ok('enqueue', '--file', s.file('three.json', JSON.stringify(['a', 'b'].map((id) => ({ id, title: 'x', repo: 'app', brief: 'x' })))));
@@ -215,17 +232,42 @@ test('kill works with damaged settings', async (t) => {
 test('kill ends what a dead runner has left, also when no watchdog is there to do it', async (t) => {
   const s = scene(t);
   await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
-  const tree = path.join(s.w.home, 'worktrees/app/a');
-  fs.mkdirSync(tree, { recursive: true });
-  await sleep(1100); // start times are whole seconds
-  // Nobody has written it down, and its parent is gone.
-  const code = `const c = require('node:child_process').spawn('sleep', ['60'], { cwd: ${JSON.stringify(tree)}, detached: true, stdio: 'ignore' }); console.log(c.pid); c.unref();`;
-  const pid = Number((await run(process.execPath, ['-e', code], { env: s.w.env })).stdout);
-  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* it is gone */ } });
-  s.set('a', { status: 'running', worktree: tree, launched_at: Date.now() - 60_000 });
-  writeJsonAtomic(s.p.lead('a').runner, { pid: 4_000_000, start: Date.now() - 60_000, phase: 'turn', beat: Date.now() - 30_000, codex: null, children: [] });
+  const { pid } = await orphan(t, s, treeOf(s, 'a')); // nobody has written it down
+  s.set('a', { status: 'running', launched_at: Date.now() - 60_000 });
+  writeJsonAtomic(s.p.lead('a').runner, { ...DEAD, start: Date.now() - 60_000 });
   assert.match(await s.ok('kill', 'a', 'enough'), /a is stopped/);
   assert.deepEqual([pidStart(pid), s.row('a').status, s.row('a').reason, fs.existsSync(s.p.lead('a').stop)], [null, 'killed', 'enough', false]);
+});
+
+test('kill ends what a finished task has left, and otherwise says that it is over', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  s.set('a', { status: 'failed' });
+  const over = await s.cli('kill', 'a');
+  assert.deepEqual([over.code, /a is already failed/.test(over.err)], [3, true], over.err);
+  const [known, unknown] = [await orphan(t, s), await orphan(t, s, treeOf(s, 'a'))];
+  writeJsonAtomic(s.p.lead('a').runner, { ...DEAD, codex: known });
+  assert.match(await s.ok('kill', 'a'), /a was already failed, but 2 of its processes were still running.*logs\/a\.log/);
+  assert.deepEqual([pidStart(known.pid), pidStart(unknown.pid), s.row('a').status], [null, null, 'failed']);
+  assert.match(fs.readFileSync(s.p.log('a'), 'utf8'), new RegExp(`ended a leftover process: ${known.pid} `));
+});
+
+test('kill asks a check to stop, and ends it when nobody else is there, with what it had started', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('two.json', tasks('a', 'b')));
+  // The check of a puts everything back when it is asked to stop. That of b was killed, and its sandbox lives on.
+  const note = path.join(s.w.dir, 'asked');
+  const worker = spawn(process.execPath, ['-e', `process.on('SIGTERM', () => { require('node:fs').writeFileSync(${JSON.stringify(note)}, ''); process.exit(0); }); console.log('up'); setTimeout(() => {}, 60000)`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  t.after(() => worker.kill('SIGKILL'));
+  await new Promise((resolve) => { worker.stdout.once('data', resolve); });
+  const sandbox = await orphan(t, s, treeOf(s, 'b'));
+  for (const [id, record] of [['a', { pid: worker.pid, start: pidStart(worker.pid) }], ['b', { pid: 4_000_000, start: 1 }]]) {
+    s.set(id, { status: 'completing' });
+    writeJsonAtomic(s.p.lead(id).gate, { state: 'running', tries: 1, ...record });
+    assert.match(await s.ok('kill', id, 'enough'), new RegExp(`${id} is stopped`));
+    assert.deepEqual([s.row(id).status, s.row(id).reason], ['killed', 'enough']);
+  }
+  assert.deepEqual([fs.existsSync(note), pidStart(sandbox.pid)], [true, null]);
 });
 
 test('clean removes the worktree of a finished task, and its branch when that is safe', async (t) => {
@@ -248,11 +290,15 @@ test('clean removes the worktree of a finished task, and its branch when that is
   // eslint-disable-next-line no-control-regex
   assert.doesNotMatch((await s.cli('clean', 'a')).err, /\u001b/, 'a name can\'t steer the terminal');
   fs.rmSync(path.join(tree.dir, 'red \u001b[31m name'));
+  await withLock(s.p.lead('a').runnerLock, async () => {
+    const early = await s.cli('clean', 'a');
+    assert.deepEqual([early.code, fs.existsSync(tree.dir)], [3, true], 'its runner is not gone yet');
+  });
   assert.match(await s.ok('clean', 'a'), /soma\/a stays/);
   assert.ok(!fs.existsSync(tree.dir));
   assert.deepEqual([s.row('a').worktree, s.row('a').branch], [null, 'soma/a']);
   assert.equal(s.repo.git('log', '-1', '--format=%s', 'soma/a'), 'feat: x');
-  assert.match((await s.cli('clean', 'a')).err, /has no worktree/);
+  assert.match(await s.ok('clean', 'a'), /a has no worktree, so there is nothing to remove/, 'so it can be said for every task');
   assert.equal((await s.cli('clean', 'zzz')).code, 1);
 });
 
@@ -449,6 +495,30 @@ test('down --all stops everything, also when the settings or the fleet file are 
     assert.equal(code, 0, `${damage}: ${err}`);
     assert.match(out, /stopped a\./);
     assert.deepEqual([pidStart(pid), await tmux.list()], [null, []]);
+  }
+});
+
+test('down --all goes by what runs, not by the list of tasks', needsTmux, async (t) => {
+  const s = scene(t, { stop_grace_s: 1 });
+  await s.ok('enqueue', '--file', s.file('three.json', tasks('a', 'over', 'broken')));
+  s.set('over', { status: 'done' });
+  const damages = [(file) => fs.writeFileSync(file, '{ oops'), (file) => fs.rmSync(file), null]; // somebody took our advice and moved it away
+  for (const damage of damages) {
+    // The runner of a died when it could not read the list, and left codex behind, with a program that is written down nowhere.
+    const [codex, server] = [await orphan(t, s), await orphan(t, s, treeOf(s, 'a'))];
+    writeJsonAtomic(s.p.lead('a').runner, { ...DEAD, start: Date.now() - 60_000, codex });
+    s.set('a', { status: 'running', launched_at: Date.now() - 60_000 });
+    // The operator looks at finished work, long after its lead has ended.
+    const his = await orphan(t, s, treeOf(s, 'over'));
+    writeJsonAtomic(s.p.lead('over').runner, { ...DEAD, start: Date.now() - 3_600_000, beat: Date.now() - 3_000_000 });
+    const good = fs.readFileSync(s.p.fleet, 'utf8');
+    damage?.(s.p.fleet);
+    const { code, out, err } = await s.cli('down', '--all');
+    fs.writeFileSync(s.p.fleet, good);
+    assert.equal(code, 0, err);
+    assert.match(out, /stopped a\. /);
+    assert.deepEqual([pidStart(codex.pid), pidStart(server.pid), pidStart(his.pid) === null], [null, null, false], `${damage}`);
+    assert.equal(readJson(s.p.lead('a').runner).phase, 'stopped', 'which is no death, so it does not count as one');
   }
 });
 

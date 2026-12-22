@@ -9,19 +9,20 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { BUS, stopReason } from '../lib/agent.mjs';
-import { ignoredFiles, putBack } from '../lib/aside.mjs';
+import { giveBack, ignoredFiles } from '../lib/aside.mjs';
 import { parseBacklog } from '../lib/backlog.mjs';
 import { createControls } from '../lib/bus.mjs';
-import { endLeftovers, plain, run, sweep } from '../lib/codex.mjs';
-import { DEFAULTS, describeNetwork, loadConfig } from '../lib/config.mjs';
-import { composeDigest, notSigned, waiting, writeDigest } from '../lib/digest.mjs';
+import { plain, run, sweep } from '../lib/codex.mjs';
+import { DEFAULTS, describeNetwork, loadConfig, settingsOf } from '../lib/config.mjs';
+import { composeDigest, notSigned, uncheckable, waiting, writeDigest } from '../lib/digest.mjs';
 import { allEvents, appendEvent, clampPayload } from '../lib/events.mjs';
-import { getRow, readFleet, transition, updateFleet, waitsFor } from '../lib/fleet.mjs';
-import { isAlive, pidStart, readJson, sameStart, withLock, writeJsonAtomic } from '../lib/fsutil.mjs';
+import { NO_REPO, getRow, readFleet, transition, updateFleet, waitsFor } from '../lib/fleet.mjs';
+import { isAlive, pidStart, sameStart, withLock, writeJsonAtomic } from '../lib/fsutil.mjs';
 import { mostTokens } from '../lib/harness.mjs';
 import { isStale, readLease, release } from '../lib/lease.mjs';
+import { endAll, logTo, recordOf } from '../lib/leftovers.mjs';
 import { runOrch } from '../lib/orch-runner.mjs';
-import { SomaError, ensureTree, paths, resolveHome } from '../lib/paths.mjs';
+import { SomaError, ensureTree, isValidId, paths, resolveHome } from '../lib/paths.mjs';
 import { runLead } from '../lib/runner.mjs';
 import { limitsOf, stillReadable } from '../lib/sandbox.mjs';
 import { createTmux, serviceEnv } from '../lib/tmux.mjs';
@@ -32,6 +33,7 @@ import { discard, readTree } from '../lib/worktree.mjs';
 const SELF = fileURLToPath(import.meta.url);
 const TESTED_CODEX = '0.174.';
 const FINISHED = ['done', 'failed', 'killed'];
+const AT_WORK = ['running', 'waiting', 'completing'];
 const FINISHED_SHOWN = 10;
 const env = process.env;
 const say = (text = '') => process.stdout.write(`${text}\n`);
@@ -106,7 +108,6 @@ const lives = (record) => {
   const start = pidStart(record.pid);
   return start !== null && sameStart(start, record.start);
 };
-const recordOf = (file) => readJson(file, { missing: null });
 const codexVersion = async () => (await run('codex', ['--version'])).stdout.match(/\d+\.\d+\.\d+\S*/)?.[0] ?? null;
 
 /** The lease, if whoever holds it still shows signs of life. */
@@ -346,28 +347,44 @@ async function down(args) {
   const was = await tmux.kill('watchdog');
   if (!await until(() => !lives(recordOf(p.watchdog)), 5)) end(recordOf(p.watchdog).pid, 'SIGKILL');
   say(was === 'absent' ? 'the watchdog was not running' : 'the watchdog is stopped');
-  const working = tasksIn(p.home).map(({ id }) => ({ id, record: recordOf(p.lead(id).runner) })).filter(({ record }) => lives(record));
+  const working = leadsIn(p).map((id) => ({ id, record: recordOf(p.lead(id).runner) })).filter(({ record }) => lives(record));
   if (!all) {
     if (working.length > 0) say(`${working.length} lead(s) go on unwatched: ${working.map(({ id }) => id).join(', ')}. Their budgets still hold. End them with: codex-soma down --all`);
     else say('no lead is running, so nothing goes on unwatched');
     return 0;
   }
   await stopOrch();
-  const { stopped, left } = await stopAll(p, tmux);
+  const { stopped, trouble } = await stopAll(p, tmux);
   if (stopped.length > 0) say(`stopped ${stopped.join(', ')}. They continue after the next "codex-soma up"`);
-  if (left.length > 0) throw new SomaError('E_STILL_RUNNING', `could not stop ${left.map(({ id, what, pid }) => `${id} (${what}, process ${pid})`).join(', ')}`);
+  if (trouble.length > 0) throw new SomaError('E_STILL_RUNNING', trouble.join('\n'));
   return 0;
 }
 
 const end = (pid, signal) => { try { process.kill(pid, signal); } catch { /* it has just ended */ } };
 
-/** The rows, or none when their file is damaged. Then tmux still knows who is running. */
-function tasksIn(home) {
+/** The ids of all leads that were ever started. Each has a folder, also when the list of tasks is damaged or was moved away. */
+const leadsIn = ({ leadsDir }) => (existsSync(leadsDir) ? readdirSync(leadsDir).filter(isValidId) : []);
+
+/** The status of a lead, or null when nobody can say. */
+function statusOf(home, id) {
   try {
-    return readFleet(home).tasks;
+    return getRow(readFleet(home), id)?.status ?? null;
   } catch {
-    return [];
+    return null;
   }
+}
+
+/**
+ * End what a lead has left and put back what a check of it had moved aside, so that its worktree is as the lead left it. Everything
+ * that stops one from here ends with this. Returns what went wrong, in sentences.
+ */
+async function clearUp(home, id, options) {
+  const p = paths(home);
+  const { left, unsure } = await endAll(p.lead(id), { say: logTo(p.log(id)), ...options });
+  const trouble = left.map(({ pid, program }) => `could not stop ${id}: process ${pid} (${program}) is still there`);
+  if (unsure) trouble.push(`could not look whether anything of ${id} is still running: ${unsure}`);
+  await giveBack({ home, id, env }).catch((e) => trouble.push(e.message));
+  return trouble;
 }
 
 /** Whatever of the fleet is at work, as {id, what, pid, start}. A runner takes care of its codex as long as it lives. */
@@ -376,7 +393,7 @@ async function atWork(p, tmux) {
   const add = (id, what, record) => { if (!found.has(record?.pid) && lives(record)) found.set(record.pid, { id, what, pid: record.pid, start: record.start }); };
   add('the watchdog', 'itself', recordOf(p.watchdog));
   add('the orchestrator', 'itself', recordOf(p.orch.runner));
-  for (const { id } of tasksIn(p.home)) {
+  for (const id of leadsIn(p)) {
     const [runner, gate] = [recordOf(p.lead(id).runner), recordOf(p.lead(id).gate)];
     add(id, 'its runner', runner);
     if (gate?.state === 'running') add(id, 'its checks', gate);
@@ -390,6 +407,9 @@ async function atWork(p, tmux) {
  * Stop everything, and look again until nothing is left. Runners interrupt codex and note that they were shut down; whoever
  * has not ended in time is killed with all that is below it. A process that is just being started is on no list yet. It
  * finds the note that the fleet is halted and ends by itself, so the last looks come a moment apart.
+ *
+ * It goes by the folders of the leads, because the list of tasks may be what is broken. Returns who was stopped, and `trouble`
+ * in sentences.
  */
 async function stopAll(p, tmux) {
   const names = new Set();
@@ -412,28 +432,24 @@ async function stopAll(p, tmux) {
     await until(async () => (left = await atWork(p, tmux)).length === 0, 3);
   }
   for (const pane of await tmux.list() ?? []) if (isOurs(pane)) await tmux.kill(pane.session);
-  // Whoever had no time to say so did not die either, and checks that were cut short do not count.
-  for (const { id, status } of tasksIn(p.home)) {
+  const trouble = left.map(({ id, what, pid }) => `could not stop ${id} (${what}, process ${pid})`);
+  for (const id of leadsIn(p)) {
     const files = p.lead(id);
-    const [runner, gate] = [recordOf(files.runner), recordOf(files.gate)];
-    if (['running', 'waiting'].includes(status) && !lives(runner)) writeJsonAtomic(files.runner, { ...runner, phase: 'stopped', beat: Date.now() });
+    const [status, runner, gate] = [statusOf(p.home, id), recordOf(files.runner), recordOf(files.gate)];
+    if (status !== null && !AT_WORK.includes(status) && !names.has(id)) continue;
+    // Nobody can say whether this one was over long ago. What came later in its worktree may be the operator's.
+    const unknown = status === null && !names.has(id) && { until: (runner?.beat ?? 0) + 60_000 };
+    trouble.push(...await clearUp(p.home, id, { ...unknown }));
+    // Whoever had no time to say so did not die either, and checks that were cut short do not count.
+    if (runner && !lives(runner)) writeJsonAtomic(files.runner, { ...runner, codex: null, children: [], phase: 'stopped', beat: Date.now() });
     if (['running', 'starting'].includes(gate?.state) && !lives(gate)) writeJsonAtomic(files.gate, { ...gate, state: 'stopped', tries: Math.max(0, gate.tries - 1) });
   }
-  return { stopped: [...names], left };
+  return { stopped: [...names], trouble };
 }
 
 function tellOrch(text) {
   if (clampPayload('TELL', { text }).clamped) throw usage('an instruction can have at most 2000 characters. Put the rest into a file and name that file');
   appendEvent(homeOf(), 'fleet', { type: 'TELL', payload: { text } });
-}
-
-/** The settings, or the defaults when they are damaged: that must not keep anybody from stopping what runs. */
-function settingsOf(home) {
-  try {
-    return loadConfig(home).config;
-  } catch {
-    return DEFAULTS;
-  }
 }
 
 /** How many seconds a lead or the orchestrator gets to end by itself. */
@@ -442,6 +458,7 @@ const patienceOf = (home) => settingsOf(home).stop_grace_s + 10;
 async function stopOrch() {
   const { orch } = paths(homeOf());
   if (!lives(recordOf(orch.runner))) {
+    await endAll(orch, { say: logTo(paths(homeOf()).log('orch')) });
     // One that died has not given its lease back. The watchdog takes that for an accident, and would start it again.
     const lease = readLease(homeOf());
     if (lease?.kind !== 'headless') return false;
@@ -454,6 +471,7 @@ async function stopOrch() {
   await tmuxOf().kill('orch');
   if (!gone) {
     await sweep([recordOf(orch.runner)]);
+    await endAll(orch, { say: logTo(paths(homeOf()).log('orch')) });
     warn('the orchestrator did not stop by itself, so it was ended');
   }
   return true;
@@ -558,7 +576,7 @@ function whatAbout(lead, record, row, fleet) {
   if (status === 'parked' && Object.hasOwn(PARKED, reason)) return PARKED[reason](id);
   if (question) return `asks: ${oneLine(question.text)}`;
   if (status === 'done') return [`${branch}, ${gate?.verify?.status === 'none' ? 'not verified' : `checks ${gate?.verify?.status ?? 'unknown'}${gate?.verify?.source === 'lead' ? ' (lead-proposed)' : ''}`}`, notSigned(row.gate_result?.facts)].filter(Boolean).join(', ');
-  if (status === 'completing') return 'being checked';
+  if (status === 'completing') return row.reason === NO_REPO ? uncheckable(row) : 'being checked';
   if (status === 'running' && !lives(record)) return Date.now() - row.launched_at < DEFAULTS.launch_grace_s * 1000 ? 'starting' : 'its runner is gone';
   if (status === 'running') return `${record.phase}, last output ${ago(record.last_event_at ?? record.beat)}${record.remark ? `; ${record.remark}` : ''}`;
   return reason ? oneLine(reason) : '';
@@ -611,11 +629,12 @@ async function events(args) {
   const { lines, follow } = read(args, [], { lines: TEXT, follow: FLAG });
   const home = homeOf();
   const shown = new Set();
-  const show = (list) => { for (const event of list) if (!shown.has(event.id)) { shown.add(event.id); showEvent(event); } };
+  const key = ({ id, type }) => `${id} ${type}`; // an id is only unique within its stream
+  const show = (list) => { for (const event of list) if (!shown.has(key(event))) { shown.add(key(event)); showEvent(event); } };
   const all = allEvents(home);
-  for (const { id } of all) shown.add(id);
+  for (const event of all) shown.add(key(event));
   const last = all.slice(-(wholeNumber(lines, 'lines') ?? 40));
-  for (const { id } of last) shown.delete(id);
+  for (const event of last) shown.delete(key(event));
   show(last);
   while (follow) {
     await delay(1000);
@@ -668,29 +687,39 @@ function act(name, names, report) {
 
 async function kill(args) {
   const { ID: lead, reason = 'stopped by the operator' } = read(args, ['ID', 'reason?']);
-  let { status: now } = controls().kill({ lead, reason });
-  if (now === 'stopping') {
-    const home = homeOf();
-    const isOver = () => FINISHED.includes(now = getRow(readFleet(home), lead).status);
-    if (!await until(async () => isOver() || (await endAlone(home, lead, settingsOf(home)) && isOver()), patienceOf(home))) now = null;
+  const home = homeOf();
+  const { status, ended } = await controls().kill({ lead, reason });
+  const over = () => FINISHED.includes(statusOf(home, lead));
+  const asked = new Set();
+  if (status === 'stopping' && !await until(async () => over() || endAlone(home, lead, asked), patienceOf(home))) {
+    say(`${lead} was told to stop, but has not yet. Watch it with: codex-soma status`);
+    return 0;
   }
-  if (now === null) say(`${lead} was told to stop, but has not yet. Watch it with: codex-soma status`);
+  const now = statusOf(home, lead);
+  const trouble = await clearUp(home, lead); // whoever has stopped it may have overlooked something
+  if (trouble.length > 0) throw new SomaError('E_STILL_RUNNING', trouble.join('\n'));
+  if (ended) say(`${lead} was already ${now}, but ${ended} of its processes ${ended === 1 ? 'was' : 'were'} still running. Now that is stopped as well; ${paths(home).log(lead)} says what it was`);
   else say(now === 'killed' ? `${lead} is stopped` : `${lead} is ${now}; that was faster than the stop`);
   return 0;
 }
 
 /**
- * Without a watchdog, and with a runner that has died, nobody else ends what is left of a lead. True when it is done. A runner
- * that is just starting sees the request to stop by itself.
+ * Without a watchdog, nobody else ends what is left of a lead whose runner or check has died. True when that is done. A runner
+ * that lives or is just starting sees the request to stop by itself, and a check is asked, once.
  */
-async function endAlone(home, id, { launch_grace_s: grace }) {
+async function endAlone(home, id, asked) {
   const p = paths(home);
   const files = p.lead(id);
   const row = getRow(readFleet(home), id);
-  const runner = recordOf(files.runner);
-  if (!['running', 'waiting'].includes(row.status) || lives(recordOf(p.watchdog)) || lives(runner) || Date.now() - row.launched_at < grace * 1000) return false;
-  const known = [runner?.codex, ...(runner?.children ?? [])].filter(Boolean);
-  await endLeftovers({ known, places: [row.worktree, files.tmp].filter(Boolean), since: runner?.start ?? row.launched_at, until: Date.now() });
+  const worker = recordOf(row.status === 'completing' ? files.gate : files.runner);
+  if (lives(recordOf(p.watchdog))) return false;
+  if (lives(worker)) {
+    if (row.status === 'completing' && !asked.has(worker.pid)) end(worker.pid, 'SIGTERM');
+    asked.add(worker.pid);
+    return false;
+  }
+  if (row.status !== 'completing' && Date.now() - row.launched_at < settingsOf(home).launch_grace_s * 1000) return false;
+  await clearUp(home, id); // what this can't do is said at the end
   updateFleet(home, (fleet) => {
     const current = getRow(fleet, id);
     if (current.status === row.status) transition(current, 'killed', { reason: stopReason(files.stop), now: Date.now() });
@@ -708,7 +737,10 @@ async function clean(args) {
   const row = getRow(readFleet(p.home), id);
   if (!row) throw new SomaError('E_UNKNOWN_LEAD', `there is no task "${id}"`);
   if (!FINISHED.includes(row.status)) throw new SomaError('E_BAD_STATE', `${id} is ${row.status}. Only a task that is done, failed or killed can be cleaned up`);
-  if (!row.worktree) throw new SomaError('E_BAD_STATE', `${id} has no worktree`);
+  if (!row.worktree) {
+    say(`${id} has no worktree, so there is nothing to remove`);
+    return 0;
+  }
   const along = await withLock(p.lead(id).runnerLock, async () => {
     const tree = readTree(p.home, id);
     const look = async () => {
@@ -717,7 +749,7 @@ async function clean(args) {
     };
     const sandbox = force ? null : await look();
     const { aside, setupFiles: record } = p.lead(id);
-    if (sandbox) await putBack(tree, { aside, sandbox }); // of a check that was cut short: it is the lead's work as well
+    if (!force) await giveBack({ home: p.home, id, env }); // from a check that was cut short: it is the lead's work as well
     const ignored = (dirty) => ignoredFiles(tree, { record, commit: `refs/heads/${tree.branch}`, dirty });
     // What a task that is done was for has been committed. In another one, the ignored files may be all that there is.
     const names = await discard(tree, { alsoBranch, force, sandbox, ours: row.gate_result?.verify_files ?? [], ignored, precious: row.status !== 'done' });
@@ -759,7 +791,9 @@ async function runner(args) {
 async function gate(args) {
   const stop = new AbortController();
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => stop.abort());
-  await runGate({ home: homeOf(), id: read(args, ['ID']).ID, signal: stop.signal });
+  const { ID: id, 'put-back': onlyPutBack } = read(args, ['ID'], { 'put-back': FLAG });
+  if (onlyPutBack) await giveBack({ home: homeOf(), id, env });
+  else await runGate({ home: homeOf(), id, signal: stop.signal });
   return 0;
 }
 

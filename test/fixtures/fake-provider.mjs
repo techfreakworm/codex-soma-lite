@@ -163,7 +163,9 @@ export function toolOutputs(body) {
 }
 
 /** The names of the bus tools that are described in this request, or null when only the server's name is there. */
-export function offeredTools(body) {
+export const offeredTools = (body) => toolGroups(body).mcp__codex_soma ?? null;
+/** All tools in a request, as {group: [name]}. */
+export function toolGroups(body) {
   const groups = body.input.filter((item) => item.type === 'additional_tools').flatMap((item) => item.tools);
-  return groups.find((group) => group.name === 'mcp__codex_soma')?.tools.map((tool) => tool.name) ?? null;
+  return Object.fromEntries(groups.map(({ name, tools }) => [name, tools.map((tool) => tool.name)]));
 }

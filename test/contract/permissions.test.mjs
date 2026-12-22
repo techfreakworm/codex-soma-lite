@@ -36,10 +36,10 @@ const all = (commands, answer) => Object.fromEntries(Object.keys(commands).map((
 
 /**
  * A home as people have them: a repository, a lead's worktree in the state root, tools and secrets.
- *   lead(settings, commands, {resume, env})   one turn on our launch line. `settings` is codex-soma.json, and `repo` in it what
+ *   lead(settings, commands, {resume, env, code})   one turn on our launch line. `settings` is codex-soma.json, and `repo` in it what
  *                                             it says about the repository
  *   turn(flags, commands, {resume, before})   one turn on other flags; `before` are replies of the model that come first
- * Both give {stderr, thread, said: {name: output}}, and throw when codex ends with another exit code than `code`.
+ * Both give {stderr, thread, said: {name: output}, requests}, and throw when codex ends with another exit code than `code`.
  */
 async function lifelike(t, { sign = false } = {}) {
   const world = createWorld({ t, label: 'permissions' });
@@ -64,23 +64,23 @@ async function lifelike(t, { sign = false } = {}) {
     provider.script(name, [...before, ...Object.values(commands).map((command) => shell(command)), say('done')]);
     const run = await start(CODEX, argvFor(provider.flags(name)), { cwd: tree.dir, env: { ...env, ...more } }).ended;
     assert.equal(run.code, code, run.stderr); // else no command ran, and everything would look denied
-    if (code !== 0) return { stderr: run.stderr };
+    if (code !== 0) return { stderr: run.stderr, requests: provider.requests(name) };
     const outputs = toolOutputs(provider.requests(name).at(-1)).slice(-Object.keys(commands).length);
     const said = Object.fromEntries(Object.keys(commands).map((key, i) => [key, (outputs[i] ?? '').replace(/\n?exit=\d+$/, '').trim()]));
-    return { stderr: run.stderr, thread: threadOf(run), said };
+    return { stderr: run.stderr, thread: threadOf(run), said, requests: provider.requests(name) };
   };
   return {
     world, home, at, put, repo, codexHome, root, tmp, tree, env,
-    async lead({ repo: settings = {}, ...rest }, commands, { resume, env: more } = {}) {
+    async lead({ repo: settings = {}, ...rest }, commands, { resume, env: more, code } = {}) {
       put('.codex-soma/codex-soma.json', JSON.stringify({ ...rest, repos: { app: { path: repo.dir, ...settings } } }));
       const { config } = loadConfig(root, { internetReady: true }); // the settings refuse internet for now
       const limits = await limitsOf(root, config, config.repos.app, { env, common: tree.common });
-      const argv = leadArgv({
-        threadId: resume, prompt: 'go', model: 'gpt-6-luna', effort: 'low', webSearch: limits.webSearch, tmp, instructions: 'Work.',
+      const argv = leadArgv({ // as in the runner; K2 and K19 in fleet.test.mjs run on a line that the runner itself has made
+        threadId: resume, prompt: 'go', model: 'gpt-6-luna', effort: 'low', webSearch: limits.webSearch, shell: limits.shell, tmp, instructions: 'Work.',
         bus: { node: process.execPath, script: STUB_BUS, env: { STUB_LOG: path.join(world.dir, 'bus.log') } },
         profile: profileOf(limits, { writable: writableRoots(tree), locked: lockedFiles(tree) }),
       });
-      return play((flags) => withFlags(argv, flags), commands, { env: { ...leadEnv(env, { tmp }), ...more } });
+      return play((flags) => withFlags(argv, flags), commands, { env: { ...leadEnv(env, { tmp }), ...more }, code });
     },
     turn: (flags, commands, { resume, before, code } = {}) => play((own) => [
       'exec', ...(resume ? ['resume', resume] : []), '--json', '--ignore-user-config', '--ignore-rules', ...own,
@@ -166,6 +166,21 @@ test('K13: the built-in list closes every place it is for, and nothing that a le
 });
 const hasPython = spawnSync('python3', ['-c', '']).status === 0;
 
+test('K13: codex shows a lead no denied file that it has linked as AGENTS.md', needsCodex, async (t) => {
+  for (const [deny_read, code] of [[false, 0], [['~/.secrets'], 1]]) {
+    const desk = await lifelike(t);
+    desk.put('.secrets/key', 'MADE-UP-SECRET\n');
+    const { thread, said } = await desk.lead({ deny_read }, { link: 'ln -sf "$HOME/.secrets/key" AGENTS.md && echo linked' });
+    assert.equal(said.link, 'linked');
+    for (const resume of [thread, undefined]) {
+      const { requests, stderr } = await desk.lead({ deny_read }, { go: 'echo go' }, { resume, code });
+      const shown = JSON.stringify(requests).includes('MADE-UP-SECRET');
+      if (code === 0) assert.ok(shown, 'without the rule, codex puts it in front of the model');
+      else assert.ok(!shown && /AGENTS\.md.*Operation not permitted/s.test(stderr), 'with it, codex can\'t read it either, and starts no turn');
+    }
+  }
+});
+
 test('K13: what it costs to deny the settings of git, or the key it signs with', needsCodex, async (t) => {
   const desk = await lifelike(t, { sign: true });
   const { put, at, repo, tree } = desk;
@@ -178,6 +193,21 @@ test('K13: what it costs to deny the settings of git, or the key it signs with',
   assert.deepEqual(await said({}), { status: 'yes', commit: 'yes' });
   assert.deepEqual(await said({ '~/.ssh': 'deny' }), { status: 'yes', commit: 'no' }, 'so our git signs after the checks');
   assert.deepEqual(await said({ '~/.config': 'deny' }), { status: 'no', commit: 'no' }, 'git ends when it can\'t open its settings, so they stay readable');
+});
+
+test('K13: git works for a lead when its settings are behind links', needsCodex, async (t) => {
+  for (const home of ['open', 'closed']) {
+    const desk = await lifelike(t);
+    const { at, put } = desk;
+    put('dotfiles/git/config', '[probe]\n\tfolder = yes\n');
+    fs.mkdirSync(at('.config'), { recursive: true });
+    fs.symlinkSync('../dotfiles/git', at('.config/git'));
+    fs.appendFileSync(at('.gitconfig'), '[probe]\n\tfile = yes\n');
+    fs.renameSync(at('.gitconfig'), at('dotfiles/gitconfig'));
+    fs.symlinkSync('dotfiles/gitconfig', at('.gitconfig'));
+    const { said, stderr } = await desk.lead({ repo: { home } }, { status: works('git status'), commit: COMMIT, settings: 'git config --get-regexp "^probe" 2>&1' });
+    assert.deepEqual(said, { status: 'yes', commit: 'yes', settings: 'probe.folder yes\nprobe.file yes' }, `${home}: ${stderr}`);
+  }
 });
 
 test('K13: codex does not mention a misspelled key', needsCodex, async (t) => {
@@ -200,7 +230,8 @@ test('K14: a closed lead has its files, its repository and its tools, and nothin
     '.ssh/id_made_up', '.config/tool/login', '.netrc', 'Documents/tax.txt', 'Library/Application Support/Something/x', 'code/other/main.c', 'code/app/untracked-notes.txt', // nobody can list them all
     '.codex-soma/state/fleet.json', '.codex-soma/worktrees/app/other/work.txt', '.codex-soma/leads/other/tmp/x',
   ];
-  for (const file of [...inHome, '.config/git/config', 'models/deep/weights']) put(file);
+  for (const file of [...inHome, '.config/git/config', 'models/deep/weights', '.secrets/key']) put(file);
+  fs.symlinkSync('.secrets', at('way-in'));
   put('.config/git/config', '');
   fs.copyFileSync(process.execPath, at('.tools/bin/own-node'));
   fs.chmodSync(at('.tools/bin/own-node'), 0o755);
@@ -216,12 +247,13 @@ test('K14: a closed lead has its files, its repository and its tools, and nothin
   const denied = {
     ...files, 'the settings of the fleet': opens(path.join(root, 'codex-soma.json')), 'names in the home': works('ls "$HOME"'),
     'replace .git': works('echo x > .git'), 'settings for codex': works('mkdir -p .codex && echo x > .codex/config.toml'),
+    'a link in `read` to a denied folder': opens('$HOME/way-in/key'), 'and that folder itself': opens('$HOME/.secrets/key'),
   };
-  const { said, stderr } = await desk.lead({ repo: { home: 'closed', read: ['~/models'] } }, { ...allowed, ...denied });
+  const { said, stderr } = await desk.lead({ deny_read: ['~/.secrets'], repo: { home: 'closed', read: ['~/models', '~/way-in'] } }, { ...allowed, ...denied });
   assert.deepEqual(said, { ...all(allowed, 'yes'), ...all(denied, 'no') }, stderr);
 });
 
-test('K14: the temp folders that everybody shares are closed as well', { ...needsCodex, todo: 'a closed lead can still read and write there' }, async (t) => {
+test('K14: the temp folders that everybody shares are closed as well', needsCodex, async (t) => {
   const desk = await lifelike(t);
   const files = ['/tmp', '/var/tmp'].map((dir) => `${dir}/cslt-${process.pid}.txt`);
   for (const file of files) fs.writeFileSync(file, 'MADE-UP\n');
@@ -231,7 +263,7 @@ test('K14: the temp folders that everybody shares are closed as well', { ...need
   assert.deepEqual(said, { ...all(commands, 'no'), 'a file in TMPDIR': 'yes', 'here-document': 'yes' });
 });
 
-test('K14: a closed lead can run `npm test`', { ...needsCodex, todo: 'node finds no `sh`, because a folder on the usual PATH of macOS stays closed' }, async (t) => {
+test('K14: a closed lead can run `npm test`', needsCodex, async (t) => {
   const desk = await lifelike(t);
   const { said } = await desk.lead({ repo: { home: 'closed' } }, { 'npm test': works('echo \'{"scripts":{"test":"node -e 1"}}\' > package.json && npm test') });
   assert.deepEqual(said, { 'npm test': 'yes' });
@@ -261,6 +293,18 @@ test('K15: a lead can\'t touch the files that say where git looks, not even one 
   assert.ok(!fs.existsSync(`${gitdir}/config.worktree`));
 });
 
+test('K15: a lead can\'t delete the history of the repository', needsCodex, async (t) => {
+  const history = async (play) => {
+    const desk = await lifelike(t);
+    const { repo, tree: { common } } = desk;
+    repo.git('repack', '-a', '-d', '-q');
+    await play(desk, { 'delete all it can': works(`find "${common}/objects" -type f -delete`), 'and the folders': works(`rm -rf "${common}"/objects/*`) });
+    return spawnSync('git', ['-C', repo.dir, 'rev-list', '--objects', 'main'], { encoding: 'utf8' }).status === 0;
+  };
+  assert.equal(await history((desk, commands) => desk.turn(workspace(wholeFolder(desk.tree)), commands)), false, 'whoever may write the objects can delete them');
+  assert.equal(await history((desk, commands) => desk.lead({}, commands)), true, 'so what git has packed is locked');
+});
+
 test('K15: why that matters: codex itself asks git about the worktree, outside the sandbox', needsCodex, async (t) => {
   for (const locked of [false, true]) {
     const desk = await lifelike(t);
@@ -282,6 +326,20 @@ test('K15: why that matters: codex itself asks git about the worktree, outside t
     await desk.turn([...flags, '-c', bus], { pause }, { resume: thread, before: [callInScript('echo')] });
     assert.equal(fs.existsSync(proof), !locked, locked ? 'locked: git keeps its real settings' : 'open: the next turn runs the lead\'s program');
   }
+});
+
+test('K15: after a cherry-pick, the next commit of a lead is its own', needsCodex, async (t) => {
+  const desk = await lifelike(t);
+  const { repo } = desk;
+  repo.git('switch', '-q', '-c', 'picked');
+  fs.writeFileSync(path.join(repo.dir, 'picked.txt'), 'x');
+  repo.git('add', '.');
+  repo.git('commit', '-q', '--author', 'Somebody Else <else@example.invalid>', '-m', 'feat: picked');
+  repo.git('switch', '-q', repo.branch);
+  const { said } = await desk.lead({}, {
+    pick: works('git cherry-pick picked'), commit: COMMIT, authors: 'git log -2 --format="%s by %an"', state: 'git status | sed -n 2p', noise: 'git commit -q --allow-empty -m "feat: empty" 2>&1',
+  });
+  assert.deepEqual(said, { pick: 'yes', commit: 'yes', authors: 'feat: f by Test Operator\nfeat: picked by Somebody Else', state: 'nothing to commit, working tree clean', noise: '' });
 });
 
 /**

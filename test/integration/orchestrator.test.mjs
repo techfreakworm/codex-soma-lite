@@ -195,6 +195,26 @@ test('at 100 % of orch.tokens it takes no more turns, and the operator hears it'
   assert.equal(turnsOf(fleet).length, 1);
 });
 
+for (const [what, script, steps] of [
+  ['there is no number at all', { rollout: false }, Array.from({ length: 4 }, () => ({ sh: 'true' }))],
+  ['the numbers stop moving', {}, [{ sh: 'true' }, { mute: true }, ...Array.from({ length: 6 }, () => ({ sh: 'true' }))]],
+]) {
+  test(`it is stopped when nobody can see what it spends, because ${what}`, needsTmux, async (t) => {
+    const fleet = createFleet(t, { config: { blind_after_s: 1 }, script, leads: { orch: [[inbox, ...steps, { sh: 'linger here' }], { repeat: [inbox] }] } });
+    await fleet.up();
+    await fleet.cli(['orch', 'keep watch']);
+    assert.partialDeepStrictEqual(await fleet.event('METER_BLIND'), { lead: null, payload: { stopped: true } });
+    await fleet.ended(/ exec .*--json|linger/);
+    await fleet.toast(/orchestrator.*spending can't be measured/is);
+    await fleet.cli(['tell', 'one more thing'], { expect: null });
+    await sleep(2000);
+    assert.equal(turnsOf(fleet).length, 1, 'it does not go on by itself');
+    await fleet.cli(['orch', '--stop']);
+    await fleet.cli(['orch', 'go on']);
+    await waitFor(() => turnsOf(fleet).length === 2, { timeout: 30_000, what: () => `a turn after somebody has started it again\n${fleet.describe()}` });
+  });
+}
+
 test('leads go on while the orchestrator is away, and it hears everything when it is back', needsTmux, async (t) => {
   const fleet = createFleet(t, { leads: { orch: [{ repeat: [inbox] }], a: [goodTurn('a')] } });
   await fleet.enqueue('a');

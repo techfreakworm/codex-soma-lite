@@ -12,7 +12,8 @@
 //
 //   { "leads": { "<lead id, or orch>": [ turn, turn, { "repeat": turn } ] }, "login": true, "version": "0.174.0" }
 //
-// `"rollout": false` writes no rollout files, for the day Codex moves them.
+// `"rollout": false` writes no rollout files, for the day Codex moves them. `"finished": false` leaves out the lines about
+// commands that have finished, but not the numbers.
 // The n-th `exec` for a lead plays its n-th turn; `repeat` plays for every later one. A turn is a list of steps:
 //   { tool, args }              call a bus tool                  { sh }        run a shell command in the cwd
 //   { write: { path: text } }   write files                      { commit, files }  write, git add, git commit
@@ -26,6 +27,8 @@
 //   { exit: code }  { kill: signal }   die without finishing the turn
 //   { deaf: true }              ignore SIGINT from now on
 //   { breakBus: true }          the bus dies; Codex does not start it again in the same turn
+//   { mute: true }              write no more usage into the rollout, as if a new version put it somewhere else. The turn
+//                               goes on and spends as before
 // Every step that is a model reply (tool, sh, write, commit, say) costs one model request, as in Codex.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -475,6 +478,9 @@ class Turn {
   }
 
   item(phase, item) {
+    // Codex writes a finished item into its rollout before it reports it, also one that has failed.
+    const type = { command_execution: 'CommandExecution', mcp_tool_call: 'McpToolCall', file_change: 'FileChange', agent_message: 'AgentMessage' }[item.type];
+    if (phase === 'completed' && !this.mute && script.finished !== false) this.rollout.event('item_completed', { thread_id: this.rollout.thread, turn_id: this.id, item: { type, id: item.id } });
     this.emit({ type: `item.${phase}`, item });
   }
 
@@ -488,11 +494,13 @@ class Turn {
     const usage = usageRecord(size);
     this.spent = addUsage(this.spent, usage);
     this.rollout.recorded = addUsage(this.rollout.recorded, usage);
-    this.rollout.write('token_usage_record', {
-      thread_id: this.rollout.thread, turn_id: this.id, session_id: this.rollout.thread, root_turn_id: this.id,
-      response_id: `resp_${this.id}_${this.rollout.ordinal}`, model: this.model, usage,
-      turn_token_usage: this.spent, thread_token_usage: this.rollout.recorded,
-    });
+    if (!this.mute) {
+      this.rollout.write('token_usage_record', {
+        thread_id: this.rollout.thread, turn_id: this.id, session_id: this.rollout.thread, root_turn_id: this.id,
+        response_id: `resp_${this.id}_${this.rollout.ordinal}`, model: this.model, usage,
+        turn_token_usage: this.spent, thread_token_usage: this.rollout.recorded,
+      });
+    }
     this.last = usage;
     this.uncounted = addUsage(this.uncounted, usage);
   }
@@ -501,6 +509,7 @@ class Turn {
   count() {
     if (this.uncounted) this.rollout.counted = addUsage(this.rollout.counted, this.uncounted);
     this.uncounted = null;
+    if (this.mute) return;
     this.rollout.event('token_count', {
       info: this.last ? { total_token_usage: this.rollout.counted, last_token_usage: this.last, model_context_window: 258400 } : null,
       rate_limits: {
@@ -599,6 +608,10 @@ class Turn {
         this.request(step.usage);
         this.count();
       }
+      return undefined;
+    }
+    if (step.mute !== undefined) {
+      this.mute = step.mute;
       return undefined;
     }
     if (step.sleep) return sleep(step.sleep);

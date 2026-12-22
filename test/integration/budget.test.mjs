@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { isAlive, needsTmux, sleep, waitFor } from '../helpers.mjs';
-import { change, completed, createFleet, harness, readNdjson, report, started } from './support.mjs';
+import { ask, change, completed, createFleet, harness, readNdjson, report, started } from './support.mjs';
 
 const only = (caps) => ({ budgets: { standard: { tokens: 0, requests: 0, active_minutes: 0, ...caps } } });
 const spend = (tokens) => ({ usage: { input: tokens, cached: 0, output: 0 } });
@@ -143,6 +143,82 @@ test('the cap holds, whatever is damaged while a lead works', { ...needsTmux, co
       repair();
     }
   })));
+});
+
+/** Commands that are over at once. Each is a model request, so each brings a new number, if codex writes one down. */
+const work = (n) => Array.from({ length: n }, () => ({ sh: 'true' }));
+/** The runner waits 30 s for the first number. The cap is far away, so only the missing numbers can stop a lead. */
+const SOON = { ...only({ tokens: 1_000_000 }), blind_after_s: 1 };
+const silent = [{ mute: true }, ...work(6), { sh: 'linger here' }];
+const blind = [...work(1), ...silent];
+const NO_NUMBERS = {
+  'there is none at all': { script: { rollout: false }, turns: [[started, harness(), ...work(4), { sh: 'linger here' }]] },
+  'they stop moving': { turns: [[started, harness(), ...blind]] },
+  // Codex writes a number before a command and another line after it, so the runner sees the file grow once more.
+  'they stop moving during a long command': { turns: [[started, harness(), { sh: 'sleep 1.5' }, ...silent]] },
+  'a thread that had some goes on without': { turns: [[started, harness(), ask('Go on?')], silent] },
+};
+
+test('a lead is stopped when there are no numbers about what it spends', { ...needsTmux, concurrency: 4 }, async (t) => {
+  await Promise.all(Object.entries(NO_NUMBERS).map(([what, { script, turns }]) => t.test(what, async (t2) => {
+    const fleet = createFleet(t2, { config: SOON, script, leads: { a: turns } });
+    await fleet.enqueue('a');
+    await fleet.up();
+    if (turns.length > 1) {
+      await fleet.until('a', 'waiting');
+      await fleet.cli(['answer', 'a', 'yes']);
+    }
+    const row = await fleet.until('a', 'parked');
+    await fleet.ended(/ exec .*--json|linger/);
+    assert.equal(row.reason, 'unmeasured');
+    assert.partialDeepStrictEqual(fleet.events('METER_BLIND', 'a').map(({ payload }) => payload), [{ stopped: true, times: 1 }]);
+    await fleet.toast(/\ba\b.*spending can't be measured/s);
+    for (const [where, text] of Object.entries({ status: (await fleet.cli(['status'])).stdout, digest: (await fleet.cli(['digest'])).stdout })) assert.match(text, /spending can't be measured/, where);
+  })));
+});
+
+test('a lead that has finished without any numbers is done, not parked', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    config: { ...SOON, blind_after_s: 5 }, script: { rollout: false },
+    leads: { a: [[started, harness(), change('a'), completed(), { sh: 'linger here' }]] },
+  });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'done');
+  assert.equal(fleet.events('PARKED').length, 0);
+});
+
+for (const [what, script] of [['however many commands it runs and however long one takes', {}], ['also when codex writes nothing else about its commands', { finished: false }]]) {
+  test(`a lead whose numbers move is left alone, ${what}`, needsTmux, async (t) => {
+    const fleet = createFleet(t, { config: SOON, script, leads: { a: [[started, harness(), ...work(8), { sh: 'sleep 3' }, ...work(4), change('a'), completed()]] } });
+    await fleet.enqueue('a');
+    await fleet.up();
+    await fleet.until('a', 'done');
+    assert.equal(fleet.events('PARKED').length, 0);
+  });
+}
+
+test('the third time in a row fails the task, and a turn with numbers starts the count again', needsTmux, async (t) => {
+  const good = [...work(3), ask('Go on?')];
+  const fleet = createFleet(t, {
+    config: { ...SOON, max_leads: 2 },
+    leads: { a: [[started, harness(), ...blind], blind, blind], b: [[started, harness(), ...blind], blind, good, blind, blind] },
+  });
+  const parked = (id, nth) => fleet.event('PARKED', id, { nth, timeout: 60_000 });
+  await fleet.enqueue('a', 'b');
+  await fleet.up();
+  for (const n of [1, 2]) {
+    await Promise.all(['a', 'b'].map((id) => parked(id, n)));
+    for (const id of ['a', 'b']) await fleet.cli(['resume', id, 'try again']);
+  }
+  await fleet.until('a', 'failed');
+  assert.deepEqual(fleet.events('METER_BLIND', 'a').map(({ payload }) => payload.times), [1, 2, 3]);
+  await fleet.until('b', 'waiting');
+  await fleet.cli(['answer', 'b', 'yes']);
+  await parked('b', 3);
+  await fleet.cli(['resume', 'b', 'try again']);
+  await parked('b', 4);
+  await fleet.until('b', 'parked'); // two in a row since the good turn, not four
 });
 
 test('without a rollout the meter uses what codex says at the end of a turn, and reports that once', needsTmux, async (t) => {

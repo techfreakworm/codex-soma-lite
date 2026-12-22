@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createRepo, isAlive, waitFor, world } from '../helpers.mjs';
 import { run } from '../../lib/codex.mjs';
 import { paths } from '../../lib/paths.mjs';
-import { branchFacts, dirtyFiles, discard, prepare, readTree, recordTree, restoreGitFolder, runSetup, writableRoots } from '../../lib/worktree.mjs';
+import { branchFacts, dirtyFiles, discard, prepare, readTree, recordTree, restoreGitFolder, runSetup, signCommits, writableRoots } from '../../lib/worktree.mjs';
 
 // A stand-in for `codex sandbox … -- command`. It runs the command without a sandbox, and notes that it was asked to.
 const sandboxLog = path.join(world.dir, 'sandboxed');
@@ -250,7 +250,7 @@ const facts = (repo, tree) => branchFacts(tree, SANDBOX);
 test('facts about a finished branch: how far ahead, signed, clean, no trailers', async () => {
   const { repo, where } = await setup({ sign: true });
   const tree = await prepare(where);
-  assert.deepEqual(await facts(repo, tree), { head: repo.head, ahead: 0, dirty: [], signed: true, trailers: [], on_branch: true, plain: true });
+  assert.deepEqual(await facts(repo, tree), { head: repo.head, ahead: 0, dirty: [], signed: true, wants_signature: true, trailers: [], on_branch: true, plain: true });
   await commit(tree.dir, 'feat: one');
   await commit(tree.dir, 'feat: two');
   const seen = await facts(repo, tree);
@@ -291,4 +291,67 @@ test('commits on a detached HEAD are not on the branch, and the facts say so', a
   const seen = await facts(repo, tree);
   assert.equal(seen.ahead, 0);
   assert.equal(seen.on_branch, false);
+});
+
+// ------------------------------------------------------------------------------------------------------------- signing
+
+/** One commit without a signature, the way a lead makes it. `extra` goes into git's environment. */
+async function unsigned(tree, name, message, extra = {}) {
+  fs.writeFileSync(path.join(tree.dir, name), `${name}\n`);
+  fs.writeFileSync(path.join(world.dir, 'message'), message);
+  await inTree(tree.dir, 'add', '-A');
+  const done = await run('git', ['-C', tree.dir, 'commit', '--quiet', '--no-gpg-sign', '--cleanup=verbatim', '-F', path.join(world.dir, 'message')], { env: { ...world.env, ...extra } });
+  assert.equal(done.code, 0, done.stderr);
+}
+const ALL_BUT_THE_SIGNATURE = '--format=%T%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B';
+
+test('commits are signed for the lead, and nothing else about them changes', async () => {
+  const { repo, id, where } = await setup({ sign: true });
+  const tree = await prepare(where);
+  await unsigned(tree, 'a', 'feat: Zoë  \n\n  indented, blanks at the end   \n\n\nno newline at the end', { GIT_AUTHOR_NAME: 'Ann Ön', GIT_AUTHOR_DATE: '1700000000 +0530', GIT_COMMITTER_DATE: '1700000100 -0800' });
+  await unsigned(tree, 'b', 'feat: two');
+  const before = await facts(repo, tree);
+  assert.deepEqual([before.signed, before.wants_signature], [false, true]);
+  const look = () => repo.git('log', '--date=raw', ALL_BUT_THE_SIGNATURE, `main..soma/${id}`);
+  const old = look();
+  const head = await signCommits(tree, before.head);
+  const after = await facts(repo, tree);
+  assert.deepEqual([after.head, after.ahead, after.signed, after.dirty], [head, 2, true, []]);
+  assert.notEqual(head, before.head);
+  assert.equal(look(), old);
+  assert.equal(repo.git('log', '--format=%G?', `main..soma/${id}`), 'G\nG');
+  assert.equal(repo.git('rev-parse', 'main'), repo.head);
+});
+
+test('a history that is not a line keeps its shape', async () => {
+  const { repo, id, where } = await setup({ sign: true });
+  const tree = await prepare(where);
+  const tip = (parents, message) => repo.git('commit-tree', '--no-gpg-sign', `${repo.head}^{tree}`, ...parents.flatMap((sha) => ['-p', sha]), '-m', message);
+  const [one, two] = [tip([repo.head], 'one'), tip([repo.head], 'two')];
+  const both = tip([one, two], 'both');
+  repo.git('update-ref', `refs/heads/soma/${id}`, both);
+  const shape = (sha) => repo.git('log', '--format=%s:%p', '--topo-order', `main..${sha}`).split('\n').map((line) => `${line.split(':')[0]} has ${line.split(' ').length} parent(s)`);
+  const old = shape(both);
+  assert.deepEqual(shape(await signCommits(tree, both)), old);
+  assert.equal(repo.git('log', '--format=%G?', `main..soma/${id}`), 'G\nG\nG');
+});
+
+test('without a key that works, the branch stays as it is', async () => {
+  const { repo, where } = await setup({ sign: true });
+  const tree = await prepare(where);
+  await unsigned(tree, 'a', 'feat: a');
+  const { head } = await facts(repo, tree);
+  fs.rmSync(repo.signingKey);
+  await assert.rejects(signCommits(tree, head), { code: 'E_SIGN' });
+  assert.equal((await facts(repo, tree)).head, head);
+});
+
+test('a branch that moved while we signed is not overwritten', async () => {
+  const { repo, where } = await setup({ sign: true });
+  const tree = await prepare(where);
+  await unsigned(tree, 'a', 'feat: a');
+  const { head } = await facts(repo, tree);
+  await unsigned(tree, 'b', 'feat: b');
+  await assert.rejects(signCommits(tree, head), { code: 'E_SIGN' });
+  assert.equal((await facts(repo, tree)).ahead, 2);
 });

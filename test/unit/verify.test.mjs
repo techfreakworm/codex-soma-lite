@@ -99,10 +99,10 @@ test('trailers are allowed when the operator says so, and files our own verify l
 
 let made = 0;
 /** A task in `completing` with a prepared worktree. */
-async function completing({ verify_hint = null } = {}) {
+async function completing({ verify_hint = null, sign = false } = {}) {
   made += 1;
   const id = `gate-${made}`;
-  const repo = createRepo(world, { name: `gate-repo${made}` });
+  const repo = createRepo(world, { name: `gate-repo${made}`, sign });
   const settings = readJson(paths(world.home).config, { missing: { repos: {} } });
   settings.repos[`app${made}`] = { path: repo.dir };
   writeJsonAtomic(paths(world.home).config, settings);
@@ -114,7 +114,7 @@ async function completing({ verify_hint = null } = {}) {
   recordTree(world.home, id, tree);
   const git = (...args) => run('git', ['-C', tree.dir, ...args]);
   const gate = () => readJson(paths(world.home).lead(id).gate);
-  return { id, tree, git, gate, work: async (name) => { fs.writeFileSync(path.join(tree.dir, name), 'x\n'); await git('add', name); await git('commit', '-qm', `feat: ${name}`); } };
+  return { id, repo, tree, git, gate, work: async (name) => { fs.writeFileSync(path.join(tree.dir, name), 'x\n'); await git('add', name); await git('commit', '-qm', `feat: ${name}`); } };
 }
 
 test('the worker writes its verdict and leaves the row alone', async () => {
@@ -150,6 +150,31 @@ test('a check that something else ended is not a failure of the lead', async () 
   await runGate({ home: world.home, id: task.id });
   assert.equal(task.gate().state, 'error');
   assert.match(task.gate().message, /SIGKILL/);
+});
+
+test('a branch that passes is signed when the operator signs, and only then', async () => {
+  const task = await completing({ verify_hint: 'test -f two.txt', sign: true });
+  const commit = async (name) => { fs.writeFileSync(path.join(task.tree.dir, name), 'x\n'); await task.git('add', name); await task.git('commit', '--no-gpg-sign', '-qm', `feat: ${name}`); };
+  await commit('one.txt');
+  const old = (await task.git('rev-parse', 'HEAD')).stdout.trim();
+  await runGate({ home: world.home, id: task.id });
+  assert.deepEqual([task.gate().pass, task.gate().facts.head, task.gate().facts.signed], [false, old, false], 'what has to be done again is not signed');
+  await commit('two.txt');
+  await runGate({ home: world.home, id: task.id });
+  const { pass, facts } = task.gate();
+  assert.deepEqual([pass, facts.signed, facts.ahead], [true, true, 2]);
+  assert.equal(facts.head, (await task.git('rev-parse', 'HEAD')).stdout.trim());
+  assert.equal((await task.git('status', '--porcelain')).stdout, '');
+});
+
+test('a task whose commits could not be signed is done, and says so', async () => {
+  const task = await completing({ sign: true });
+  await task.git('commit', '--no-gpg-sign', '--allow-empty', '-qm', 'feat: x');
+  fs.rmSync(task.repo.signingKey);
+  await runGate({ home: world.home, id: task.id });
+  const { pass, facts } = task.gate();
+  assert.deepEqual([pass, facts.signed], [true, false]);
+  assert.match(facts.sign_error, /sign/);
 });
 
 test('the check puts the git folder back before anything looks at it', async () => {

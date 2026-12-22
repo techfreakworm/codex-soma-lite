@@ -1,0 +1,156 @@
+// What people do to a running lead: messages, kill, resume; and what the runner does with a lead that says nothing.
+// docs/plan.md §4.2, §4.4, §5.5.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { isAlive, needsTmux, waitFor } from '../helpers.mjs';
+import { ask, change, completed, createFleet, goodTurn, harness, report, started } from './support.mjs';
+
+test('kill ends the lead and everything it runs, and resume continues the same thread', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    config: { max_leads: 1 },
+    leads: { a: [[started, harness(), change('a'), { sh: 'linger here' }], [change('b'), completed()]], b: [goodTurn('b')] },
+  });
+  await fleet.enqueue('a', 'b');
+  await fleet.up();
+  await waitFor(() => fleet.processes(/linger here/).length > 0, { timeout: 30_000, what: () => `the lead's command\n${fleet.describe()}` });
+  const pids = fleet.processes(/linger here| exec |codex-soma-bus/).map(({ pid }) => pid);
+  assert.ok(pids.length >= 3, 'codex, its bus and its command are running');
+
+  await fleet.cli(['kill', 'a', 'wrong task']);
+  await fleet.until('a', 'killed');
+  assert.deepEqual(pids.filter(isAlive), [], 'the row says killed only once everything the lead ran is gone');
+  await fleet.ended(/codex-soma\.mjs runner/);
+  assert.partialDeepStrictEqual(fleet.events('KILLED', 'a')[0].payload, { reason: 'wrong task' });
+  await fleet.until('b', 'done'); // the slot is free again
+  assert.equal(fleet.events('LEAD_DEAD').length, 0, 'a killed lead is not revived');
+
+  await fleet.cli(['resume', 'a', 'it was right after all']);
+  await fleet.until('a', 'done');
+  const [first, second, ...more] = fleet.codex.invocations({ lead: 'a' });
+  assert.deepEqual([second.command, second.session, more.length], ['resume', first.thread, 0]);
+  assert.deepEqual(fleet.commits('a'), ['feat: add a', 'feat: add b']);
+  assert.equal(fleet.events('RESUMED', 'a').length, 1);
+});
+
+test('a queued, a waiting and a parked lead can be killed as well', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    config: { max_leads: 1, blocked_slot_minutes: 0.01 },
+    leads: { parked: [[started, harness(), ask('Which colour?')]], waiting: [[started, harness(), ask('Which one?')]] },
+  });
+  await fleet.enqueue('parked');
+  await fleet.up();
+  await fleet.until('parked', 'parked');
+  fleet.configure({ max_leads: 1, blocked_slot_minutes: 30 });
+  await fleet.enqueue('waiting', 'queued');
+  await fleet.until('waiting', 'waiting');
+  for (const id of ['queued', 'waiting', 'parked']) {
+    await fleet.cli(['kill', id, 'not needed']);
+    await fleet.until(id, 'killed');
+  }
+  await fleet.ended(/codex-soma\.mjs runner/);
+  assert.equal(fleet.codex.invocations({ lead: 'queued' }).length, 0);
+});
+
+test('a message reaches a working lead with its next bus reply, once', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    leads: { a: [[started, harness(), { hold: 'sent' }, report('MILESTONE', { note: 'one' }), report('MILESTONE', { note: 'two' }), { tool: 'soma_task' }, change('a'), completed()]] },
+  });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.event('HARNESS', 'a');
+  await fleet.cli(['send', 'a', 'use the blue one']);
+  await fleet.cli(['send', 'a', 'and be quick']);
+  fleet.codex.release('sent');
+  await fleet.until('a', 'done');
+  const heard = fleet.codex.toolCalls('a').map((call) => (call.reply.messages ?? []).map(({ kind, text }) => `${kind}: ${text}`));
+  assert.deepEqual(heard, [[], [], ['message: use the blue one', 'message: and be quick'], [], [], []]);
+  assert.equal(fleet.codex.invocations({ lead: 'a' }).length, 1);
+});
+
+test('a message to a lead that made no more bus calls resumes it', needsTmux, async (t) => {
+  const fleet = createFleet(t, { leads: { a: [[started, harness(), { hold: 'sent' }, { say: 'I will continue next' }], [change('a'), completed()]] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.event('HARNESS', 'a');
+  await fleet.cli(['send', 'a', 'use the blue one']);
+  fleet.codex.release('sent');
+  await fleet.until('a', 'done');
+  const [, second] = fleet.codex.invocations({ lead: 'a' });
+  assert.ok(second.prompt.includes('use the blue one'), second.prompt);
+});
+
+test('a lead that ends its turns without a report is nudged, then parked as stalled', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    config: { nudge_max: 2 },
+    leads: { a: [[started, harness(), change('a')], [{ say: 'next I will…' }], [{ say: 'any moment now' }], [completed()]] },
+  });
+  await fleet.enqueue('a');
+  await fleet.up();
+  const row = await fleet.until('a', 'parked');
+  assert.equal(row.reason, 'stalled');
+  assert.partialDeepStrictEqual((await fleet.event('STALLED', 'a')).payload, { kind: 'no-report', nudges: 2 });
+  const runs = fleet.codex.invocations({ lead: 'a' });
+  assert.equal(runs.length, 3, 'the first turn and two nudges');
+  for (const nudge of runs.slice(1)) assert.match(nudge.prompt, /COMPLETED/, 'the nudge says how a turn may end');
+
+  await fleet.cli(['send', 'a', 'please finish']);
+  await fleet.until('a', 'done');
+  const [, , , last] = fleet.codex.invocations({ lead: 'a' });
+  assert.ok(last.prompt.includes('please finish'));
+  assert.equal(last.session, runs[0].thread);
+});
+
+test('a progress report starts the count of nudges again', needsTmux, async (t) => {
+  const progress = [report('MILESTONE', { note: 'a step further' })];
+  const fleet = createFleet(t, { config: { nudge_max: 1 }, leads: { a: [[started, harness()], progress, progress, progress, [{ say: 'hm' }], [completed()]] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  // One nudge is allowed. Turns 1 to 4 each made progress and then ended without a report; turn 5 made none.
+  await fleet.until('a', 'parked');
+  assert.equal(fleet.codex.invocations({ lead: 'a' }).length, 5);
+});
+
+test('a turn that stays silent for stall_minutes raises STALLED once and goes on', needsTmux, async (t) => {
+  const fleet = createFleet(t, { config: { stall_minutes: 0.02 }, leads: { a: [[started, harness(), { hold: 'long-build' }, change('a'), completed()]] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  const stalled = await fleet.event('STALLED', 'a');
+  assert.equal(stalled.payload.kind, 'quiet');
+  await new Promise((resolve) => { setTimeout(resolve, 2000); });
+  assert.equal(fleet.events('STALLED').length, 1);
+  assert.equal(fleet.row('a').status, 'running', 'it may be a long build, so nothing is stopped');
+  fleet.codex.release('long-build');
+  await fleet.until('a', 'done');
+});
+
+test('ERROR ends the task, and the operator hears what it takes to go on', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    leads: { a: [[started, harness(), report('ERROR', { message: 'the API key is missing', tried: 'the .env file', unblock: 'a test key' })], [change('a'), completed()]] },
+  });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'failed');
+  await fleet.toast(/the API key is missing/);
+  await fleet.cli(['resume', 'a', 'the key is in .env.test']);
+  await fleet.until('a', 'done');
+  const [, second] = fleet.codex.invocations({ lead: 'a' });
+  assert.ok(second.prompt.includes('the key is in .env.test'), second.prompt);
+});
+
+test('done is final', needsTmux, async (t) => {
+  const fleet = createFleet(t, { leads: { a: [goodTurn('a')] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'done');
+  for (const args of [['resume', 'a'], ['kill', 'a', 'too late'], ['send', 'a', 'hello?'], ['answer', 'a', '42']]) await fleet.cli(args, { expect: 3 });
+  const again = await fleet.cli(['enqueue', '--file', fleetFile(fleet, 'a')], { expect: 3 });
+  assert.match(again.stdout + again.stderr, /duplicate/);
+  assert.equal(fleet.row('a').status, 'done');
+});
+
+function fleetFile(fleet, id) {
+  const file = `${fleet.world.dir}/again.json`;
+  fs.writeFileSync(file, JSON.stringify([{ id, title: 'again', repo: 'app', brief: 'again' }]));
+  return file;
+}

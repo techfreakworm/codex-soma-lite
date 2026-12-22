@@ -1,6 +1,7 @@
 // Dead runners come back on the same thread, a limited number of times. docs/plan.md §4.3 and §6.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { isAlive, needsTmux, waitFor } from '../helpers.mjs';
 import { ask, change, completed, createFleet, gone, harness, report, started } from './support.mjs';
 
@@ -32,6 +33,26 @@ test('a runner killed in the middle of a turn comes back after the cooldown, on 
   assert.equal(row.attempts, 1);
   assert.deepEqual(fleet.commits('a'), ['feat: add a', 'feat: add b'], 'the work of the first turn is still there');
   assert.equal(fleet.events('GAVE_UP').length, 0);
+});
+
+test('no command of a dead turn survives, even if codex went down with its runner', needsTmux, async (t) => {
+  // When something in the runner's terminal session has opened /dev/tty, the runner's death sends SIGHUP to the whole
+  // foreground group (measured on macOS; Linux always does). It ends codex and not codex's command, which has a session
+  // of its own. A shell wrapper around codex is enough. The meter never ran, so nobody has written down the command.
+  const fleet = createFleet(t, {
+    config: { launch_grace_s: 1, meter_interval_s: 60 },
+    leads: { a: [[started, harness(), { sh: 'linger here' }], [change('b'), completed()]] },
+  });
+  const codex = `${fleet.world.bin}/codex`;
+  fs.renameSync(codex, `${codex}-inner`);
+  fs.writeFileSync(codex, `#!/bin/sh\nexec "${codex}-inner" "$@"\n`, { mode: 0o755 });
+  await fleet.enqueue('a');
+  await fleet.up();
+  const command = await fleet.lingering('here');
+  const { pid } = await waitFor(() => { const state = fleet.runner('a'); return state.codex && state; }, { what: 'runner.json to name codex' });
+  process.kill(pid, 'SIGKILL');
+  await fleet.until('a', 'done');
+  assert.ok(!isAlive(command.pid), 'it would go on changing the worktree next to the resumed lead');
 });
 
 test('codex crashing takes its runner down, and the fourth death is final', needsTmux, async (t) => {

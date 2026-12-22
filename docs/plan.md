@@ -1,6 +1,6 @@
 # codex-soma-lite: P0 plan and spec
 
-Date: 2026-12-22, revision 3 (after the lead's review; §8.4 lists what changed for implementers since the first version).
+Date: 2026-12-22, revision 4 (as built; §8.4 lists what changed since the first version).
 Tested against `codex-cli 0.174.0`, Node 24.14, git 2.56, tmux 3.6a, macOS arm64.
 Inputs: `docs/research/codex-cli-0.174.md` (the "Codex report"), `prompts/`.
 
@@ -158,8 +158,8 @@ flowchart TB
 | `leads/<id>/mailbox.ndjson`, `delivered.json` | orch bus, CLI, watchdog; claims by bus and runner, under `mailbox.lock` | bus, runner |
 | `leads/<id>/turns.jsonl`, `stderr.log` | runner | `soma_transcript`, CLI |
 | `leads/<id>/BUDGET_TRIPPED` | runner; watchdog as a backup (created with O_EXCL, and the creator writes the event) | runner, watchdog |
-| `leads/<id>/STOP` | CLI, orch bus | runner |
-| `leads/<id>/gate.json` | gate worker | watchdog |
+| `leads/<id>/STOP` (`{by, reason, at}`) | CLI, orch bus | runner; the watchdog when no runner is left |
+| `leads/<id>/gate.json` | watchdog (starting), gate worker (running, done, error) | watchdog |
 | `orch/` | orch-runner: the same files as a lead, for the headless orchestrator | bus, CLI |
 | `leads/<id>/tmp/` | the lead (its `TMPDIR`) | — |
 | `worktrees/<repo>/<id>/` | git, setup, the lead | everyone |
@@ -244,7 +244,7 @@ Slots are held by `running`, `waiting` and `completing`. A runner process exists
 | `completing` | `failed` | watchdog | second gate failure |
 | `running` | `failed` | runner | setup failed, ERROR filed, or a failure class that ends the task |
 | `running`, `waiting` | `failed` | watchdog | revivals used up |
-| any non-terminal | `killed` | CLI, `soma_kill` | STOP written, processes confirmed gone |
+| any non-terminal | `killed` | CLI and `soma_kill` when no process is left; else the runner or the watchdog, on STOP | processes confirmed gone. The row keeps the given reason |
 | `failed`, `killed` | `queued`, `resume: true` | `soma_resume` | same thread and worktree; `gate_rounds` restarts at 0 |
 
 `done` is final. A new attempt at finished work is a new task with a new id.
@@ -255,8 +255,8 @@ Slots are held by `running`, `waiting` and `completing`. A runner process exists
 |---|---|---|
 | 1 | take `runner.lock`; stop codex and children recorded by a dead predecessor | exit |
 | 2 | if the row has no worktree: check the ref format and base branch, refuse if `soma/<id>` exists, then `git worktree add` | SETUP_FAILED, `failed` |
-| 3 | if the repo has `setup` and it has not succeeded here yet: `/bin/sh -c "<setup>"` in the worktree, outside the sandbox, with a timeout, output to `logs/<id>.setup.log` | SETUP_FAILED, `failed` |
-| 4 | `git status --porcelain` must print nothing | SETUP_FAILED `dirty-tree` with the files. `npm ci` is safe; `npm install` may rewrite the lockfile |
+| 3 | if the repo has `setup` and it has not succeeded here yet: `/bin/sh -c "<setup>"` in the worktree, outside the sandbox, with a timeout, output to `logs/<id>.setup.log`. While no turn has run, the tree is reset first, so that a failed setup can be tried again | SETUP_FAILED, `failed` |
+| 4 | the setup must not have changed or added files that git sees; what a lead had left uncommitted before does not count | SETUP_FAILED `dirty-tree` with the files. `npm ci` is safe; `npm install` may rewrite the lockfile |
 | 5 | thread recorded: resume with pending messages, or with "you were interrupted". Otherwise start with the task prompt | 4.6 |
 
 ### 4.4 After each turn: the first matching rule wins
@@ -274,9 +274,10 @@ Slots are held by `running`, `waiting` and `completing`. A runner process exists
 | 9 | none of the above | resume with a nudge; after `nudge_max`, STALLED and `parked` (stalled) |
 
 - A lead that finishes on its last token is complete, not parked. COMPLETED and ERROR close any open question.
+- The events that belong to a move are written before the row moves. A crash in between repeats them instead of losing them.
 - Exit code 0 never means success: a run in which every step failed still exited 0 (LIVE).
 - HARNESS and MILESTONE reset the nudge counter.
-- A turn with no event for `stall_minutes` raises STALLED once. Nothing is stopped: it may be a long build, and the orchestrator decides.
+- A turn with no event for `stall_minutes` raises STALLED once. Time the machine slept does not count, here or in the meter: the time between two looks counts for at most a minute. Nothing is stopped: it may be a long build, and the orchestrator decides.
 - The runner enforces the budget itself, with the same function as the watchdog, so a lead has a breaker even when the watchdog is down.
 - After every resume the `thread.started` id must equal the row's. `exec resume` with something that is not a UUID exits 0 and silently starts an empty thread (OFFLINE, the test author).
 - **Stopping codex:** SIGINT, up to 10 s, SIGKILL, then kill every recorded child whose pid and start time still match. The runner refreshes that list on every meter pass, and remembers that it stopped codex: after SIGINT the exit code is 1, with neither `turn.failed` nor `turn.completed` (OFFLINE, the test author).
@@ -304,7 +305,9 @@ It runs as `codex sandbox -P somaverify -c 'permissions.somaverify={extends=":wo
 | second failure | VERIFY, GATE_FAILED `final: true`, `failed` |
 | the worker dies three times | treated as a final failure with that as the reason |
 
-The row keeps `gate_rounds` and the last `gate_result`.
+The row keeps `gate_rounds` and the last `gate_result`. Rounds start again after a resume, so a verdict also carries the row's `launched_at` and counts only while both match. Without that, an old pass would let through commits that nobody checked.
+
+When `codex sandbox` itself ends by a signal, something outside stopped the check: that is an error and is tried again, not a failure of the lead. A signal inside the sandbox arrives as exit code 128 + n (OFFLINE).
 
 ### 4.6 Failure classes
 
@@ -422,7 +425,7 @@ HARNESS is refused, naming the field, when the id is unknown or disabled (H5), t
 | 3b | bus | otherwise returns `NO_ANSWER_YET`; the lead ends its turn |
 | 4 | runner | row → `waiting`; codex is not running, so nothing is spent |
 | 5 | orchestrator | woken by the event, calls `soma_answer` |
-| 6 | runner | claims the answer, resumes with `ANSWER to <question_id>: …`, row → `running` |
+| 6 | runner | claims the answer, resumes with `ANSWER to question <question_id>: …`, row → `running` |
 
 If the lead keeps polling instead of ending its turn, the meter bounds the cost. Whether models follow the instruction is **UNVERIFIED** (U5).
 
@@ -477,7 +480,7 @@ One tick every `tick_ms`, single instance by lock. Every phase is fast: it reads
 usage       = last token_usage_record.thread_token_usage in the thread's rollout   (cumulative, survives resume)
 est_tokens  = (input - cached) + output + 0.1 * cached
 requests    = number of token_usage_record lines
-active_min  = sum of codex process run times
+active_min  = sum of codex process run times, without the time the machine slept
 ```
 
 The rollout is `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<thread_id>.jsonl`. If there is none while a turn runs, use `turn.completed.usage` (also cumulative) and emit METER_BLIND once. Never report zero silently.
@@ -571,20 +574,23 @@ Facts = { head, ahead, dirty: string[], signed, trailers: string[] }
 
 | module | exports | errors and rules |
 |---|---|---|
-| codex | `tomlString(s)`, `leadArgv({threadId, prompt, model, effort, roots, instructions, ids})`, `orchArgv(…)`, `leadEnv(env, {tmp})`, `parseEvent(line)`, `renderEvent(ev)`, `classifyFailure({exitCode, signal, failedMessage, stderr, rate, now}) → {class, until}`, `runCodex({argv, env, cwd, onEvent, deps}) → {pid, stop(), done}`, `descendants(pid, deps)`, `sweep(children, deps)` | `tomlString` is `JSON.stringify` plus escapes for DEL and lone surrogates. `stop()` follows 4.4. No bypass flag can be produced |
-| worktree | `prepare({repo, id, base, home, deps}) → {dir, branch, base_sha, gitdir, common}`, `writableRoots({gitdir, common, branch})`, `runSetup({dir, command, log, timeoutMs, deps}) → {ok}` or `{ok:false, reason, files, exit_code}`, `branchFacts({dir, base_sha, deps}) → Facts` | `E_BRANCH_EXISTS`, `E_REF_FORMAT`, `E_BASE_MISSING`, `E_DIR_EXISTS`. Under a per-repo lock; no fetch in P0. Git runs in worktrees with `core.hooksPath=/dev/null` and `core.fsmonitor=false` |
-| verify | `resolveVerify(row) → {command, source}`, `runVerify({dir, command, tmp, timeoutMs, deps}) → {status, exit_code, secs, tail}`, `judgeGate({facts, verify, config, ignore}) → {pass, reasons}` (pure), `runGate({home, id, deps})` (the worker) | status is `pass`, `fail`, `timeout` or `none` |
-| tmux | `createTmux({socket, run}) → {newSession({name, cwd, env, argv}), list(), kill(name), sendLine(pane, text), paneTty(pane)}` | never the default socket. `list()` returns `null` when unreadable, which is not "empty". Exact `=name` targets; text and Enter are separate calls; read everything back |
-| runner | `decideAfterTurn({row, turn, events, pending, flags, config}) → {action, status, reason, prompt, wait_ms}`, `runLead({home, id, deps})` | `decideAfterTurn` is pure, with one test per row of 4.4 and 4.6 |
-| orch-runner | `shouldWake(events, config) → boolean`, `orchPrompt(events)`, `runOrch({home, deps})` | wakes on urgent events that `orch_wake_on` allows |
+| codex | `tomlString(s)`, `tomlValue(v)`, `isThreadId(id)`, `leadArgv({threadId, prompt, model, effort, roots, tmp, instructions, bus: {node, script, env}})`, `orchArgv(…)`, `leadEnv(env, {tmp})`, `plain(text)`, `parseEvent(line)`, `renderEvent(event)`, `classifyFailure({exitCode, signal, failedMessage, stderr, sawThread, rate, now, fallbackMs}) → {class, message, until?}` or null, `run(file, args, {cwd, env, timeoutMs, group, logFd}) → {code, signal, stdout, stderr, timedOut}`, `runCodex({argv, env, cwd, turnsFile, stderrFile, onEvent, graceMs, deps}) → {pid, done, stop(reason)}`, `descendants(pid, deps)`, `sweep(recorded, deps)` | `E_THREAD_ID` for a stored id that is not a UUID. `tomlString` is `JSON.stringify` plus escapes for DEL and lone surrogates. `run` never rejects; `code` is null when the command did not end by itself. `stop()` follows 4.4. No bypass flag can be produced |
+| worktree | `inspect(dir) → {gitdir, common}`, `prepare({repo, repoKey, id, base, home}) → {dir, branch, base_sha, gitdir, common}`, `writableRoots({gitdir, common, branch})`, `dirtyFiles(dir)`, `runSetup({dir, command, log, timeoutMs, env, untouched}) → {ok}` or `{ok:false, reason, files, exit_code}`, `branchFacts({repo, dir, branch, base_sha}) → Facts` | `E_NOT_A_REPO`, `E_BRANCH_EXISTS`, `E_REF_FORMAT`, `E_BASE_MISSING`, `E_DIR_EXISTS`, `E_GIT`. Under a per-repo lock; no fetch in P0. Git runs with `core.hooksPath=/dev/null` and `core.fsmonitor=false`. `Facts` also has `on_branch` |
+| verify | `resolveVerify(row) → {command, source}`, `runVerify({dir, command, tmp, timeoutMs, env, deps}) → {status, exit_code, secs, tail}`, `judgeGate({branch, facts, verify, config, ignore}) → {pass, reasons}` (pure), `isAbout(row, gate)`, `runGate({home, id, env, deps})` (the worker) | status is `pass`, `fail`, `timeout` or `none`. All reasons together fit into one mailbox message |
+| tmux | `serviceEnv(env, {home, socket})`, `createTmux({socket or socketPath, run}) → {list(), kill(name), newSession({name, cwd, env, argv, log}), sendLine(pane, text), paneTty(pane), screen(pane), capture(name, lines), attachArgv(name)}` | never the default socket. `list()` returns `null` when unreadable, which is not "empty". Exact `=name` targets; text and Enter are separate calls; read everything back |
+| agent | `BUS`, `agentDeps`, `createOnce(file, value)`, `stopReason(file)`, `Agent`, `alone(make, {files, deps})` | what the two runners share: one codex thread, run turn by turn, watched, metered and stopped |
+| runner | `decideAfterTurn({row, turn, events, question, pending, flags, config}) → {action, …}`, `renderInstructions(template, facts)`, `taskPrompt(task)`, `resumePrompt({why, messages})`, `runLead({home, id, env, deps})` | `decideAfterTurn` is pure, with a test per row of 4.4 and 4.6. `runLead` rejects only when the runner itself is in trouble, and the watchdog then revives |
+| orch-runner | `shouldWake(events, config) → boolean`, `orchPrompt(events)`, `runOrch({home, env, deps, fresh, force})` | wakes on urgent events that `orch_wake_on` allows, never on trouble of its own |
 | watchdog | `tick(deps) → {actions, errors}`, `loop(deps)`, `defaultDeps({home, env})` | phases in the order of §6, none of them awaiting a child; a corrupt `fleet.json` stops all actions and raises a toast |
-| notify | `toast({title, body}, deps)`, `wake({lease, text, deps}) → {delivered, why}` | re-checks the tty before every keystroke; 30 s debounce |
+| notify | `toast({title, body}, deps)`, `canType(screen)`, `wake({lease, text, deps}) → {delivered, why}` | types only into an empty composer, and re-checks the tty before every keystroke; 30 s debounce |
 | digest | `composeDigest({fleet, events, now}) → markdown`, `writeDigest(home, markdown, now) → path` | labels verify source `lead` as "lead-proposed check", and H4 and H6 as judged by the lead only; includes a paste-ready checklist |
+
+What the CLI and the orchestrator can do to the fleet is one set of functions, `createControls({home, by, deps})` in `lib/bus.mjs`.
 
 ### 8.3 CLI
 
-`init [--register]`, `doctor`, `up`, `down [--all]`, `orch "<instruction>"`, `orch --stop`, `tell`, `enqueue --file tasks.json`, `enqueue --markdown backlog.md --repo KEY`, `status [--json]`, `digest [--write]`, `events [--follow]`, `answer`, `send`, `kill`, `resume`, `budget ID [--tokens N] [--requests N] [--active-minutes N]`, `queue`, `peek`, `attach`; internal: `runner ID`, `gate ID`, `watchdog [--once]`, `orch-runner`.
-Exit codes: 0 ok, 1 usage, 2 this machine cannot run it, 3 refused because of fleet state. `up` prints the worst-case spend (`max_leads` × the largest class) before starting.
+`init [--register]`, `doctor`, `up`, `down [--all]`, `orch "<instruction>" [--new] [--force]`, `orch --stop`, `tell`, `enqueue --file tasks.json`, `enqueue --markdown backlog.md --repo KEY`, `status [--json]`, `digest [--write]`, `events [--lines N] [--follow]`, `answer`, `send`, `kill`, `resume`, `budget ID [--tokens N] [--requests N] [--active-minutes N]`, `queue [status|pause|resume]`, `peek ID [--lines N]`, `attach`; internal: `runner ID`, `gate ID`, `watchdog [--once]`, `orch-runner [--new] [--force]`.
+Exit codes: 0 ok, 1 usage, 2 this machine cannot run it, 3 refused because of fleet state. `up` first prints the worst case: every unfinished task at the largest class, plus the orchestrator. `kill` returns when the lead has stopped.
 
 ### 8.4 Changed since the first version of this plan (6a26beb)
 
@@ -597,6 +603,7 @@ Exit codes: 0 ok, 1 usage, 2 this machine cannot run it, 3 refused because of fl
 | Tools | `soma_budget` raises caps to at least the given values, no actions; `soma_writeback` is gone |
 | Who does what | the runner runs setup and enforces the budget; a worker process runs the gate |
 | Config | every wait is a key; `orch.tokens`; `repos.<key>.setup`, `.model`, `.effort` |
+| Runtime | `lib/agent.mjs` is new; a gate verdict carries `launched_at`; a failed setup starts over; events come before the move they belong to; sleep counts as nothing |
 | Signatures | `runSetup`, `judgeGate`, `runGate`, `resolveVerify`, `defaultDeps`, `validateHarness(payload, {previous})`, `callerId`; paths `setupLog`, `lead().gate`, `orch` |
 
 ---
@@ -715,7 +722,7 @@ Stop after S0 if anything in it fails.
 | owner | files |
 |---|---|
 | core | `lib/{paths,config,fsutil,events,fleet,backlog,lease,harness,usage,bus,mailbox}.mjs`, `bin/codex-soma-bus.mjs`, `test/unit/<those>.test.mjs` |
-| runtime | `lib/{codex,worktree,tmux,runner,orch-runner,watchdog,verify,notify,digest}.mjs`, `bin/codex-soma.mjs`, `package.json`, `README.md`, `RUNBOOK.md`, `test/unit/<those>.test.mjs` |
+| runtime | `lib/{codex,worktree,tmux,agent,runner,orch-runner,watchdog,verify,notify,digest}.mjs`, `bin/codex-soma.mjs`, `package.json`, `README.md`, `RUNBOOK.md`, `test/unit/<those>.test.mjs` |
 | the test author | `test/helpers.mjs`, `test/fixtures/` (both fakes), `test/integration/`, `test/contract/` |
 | the core author | `prompts/`, `test/unit/prompts.test.mjs` |
 

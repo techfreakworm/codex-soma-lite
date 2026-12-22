@@ -31,7 +31,8 @@ test('a message needs a known kind, some text and a real lead', () => {
   assert.throws(() => post(home, 'cr-1', { kind: 'note', text: 'x' }), code('E_BAD_ARGUMENT'));
   assert.throws(() => post(home, 'cr-1', { kind: 'message', text: '  ' }), code('E_BAD_ARGUMENT'));
   assert.throws(() => post(home, 'cr-1', { kind: 'answer', text: 'x' }), code('E_BAD_ARGUMENT'), 'an answer must say to what');
-  assert.throws(() => post(home, 'cr-1', say('x'.repeat(16001))), code('E_BAD_ARGUMENT'), 'it is refused, not cut');
+  for (const long of ['x'.repeat(16001), '語'.repeat(5400)]) assert.throws(() => post(home, 'cr-1', say(long)), code('E_BAD_ARGUMENT'), 'it is refused, not cut');
+  post(home, 'cr-1', say('x'.repeat(16000)));
   assert.throws(() => post(home, '../x', say('x')), code('E_BAD_ID'));
   for (const kind of ['message', 'budget', 'gate']) post(home, 'cr-1', { kind, text: 'x' });
 });
@@ -46,6 +47,15 @@ test('a claim takes everything pending, once', () => {
   post(home, 'cr-1', say('c'));
   assert.deepEqual(texts(claim(home, 'cr-1', { turn: 1, by: 'bus' })), ['c']);
   assert.throws(() => claim(home, 'cr-1', { by: 'bus' }), code('E_BAD_ARGUMENT'), 'without a turn nobody could confirm or release it');
+});
+
+test('whoever claims can leave some for later', () => {
+  const home = newHome();
+  for (const text of ['a', 'b', 'c']) post(home, 'cr-1', say(text));
+  const twoAtMost = (messages) => messages.slice(0, 2);
+  assert.deepEqual(texts(claim(home, 'cr-1', { turn: 't1', by: 'bus', fit: twoAtMost })), ['a', 'b']);
+  assert.deepEqual(texts(pending(home, 'cr-1')), ['c']);
+  assert.deepEqual(texts(claim(home, 'cr-1', { turn: 't1', by: 'bus', fit: twoAtMost })), ['c']);
 });
 
 test('a turn that dies gives its messages back; one that completes keeps them', () => {

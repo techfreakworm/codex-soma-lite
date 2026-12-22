@@ -169,8 +169,8 @@ function play(script, { settings = {}, repoSettings = {}, task = {} } = {}) {
   const printed = [];
   const files = paths(world.home).lead(id);
   return {
-    id, repo, files, printed,
-    start: () => runLead({ home: world.home, id, deps: { ...agentDeps, print: (line) => printed.push(line) } }),
+    id, repo, files, printed, onPrint() {},
+    start() { return runLead({ home: world.home, id, deps: { ...agentDeps, print: (line) => { printed.push(line); this.onPrint(line); } } }); },
     row: () => getRow(readFleet(world.home), id),
     fleetEvents: () => readStream(world.home, 'fleet').filter((e) => e.lead === id).map((e) => [e.type, e.payload]),
     call: (n) => JSON.parse(fs.readFileSync(path.join(dir, `argv${n}.json`), 'utf8')),
@@ -215,7 +215,10 @@ test('a question waits without codex, and the answer resumes the same thread', a
 
 test('a question nobody answers gives the slot back', async () => {
   const lead = play([[ASK]], { settings: { blocked_slot_minutes: 0.002 } });
+  let known = null;
+  lead.onPrint = (line) => { if (line.includes('→ parked')) known = lead.fleetEvents().some(([type]) => type === 'PARKED'); };
   assert.equal(await lead.start(), 'parked');
+  assert.equal(known, true, 'the event is written before the row moves, or a crash in between would hide it from everybody');
   assert.deepEqual([lead.row().status, lead.row().reason], ['parked', 'needs-input']);
   assert.deepEqual(lead.fleetEvents().at(-1), ['PARKED', { reason: 'needs-input', until: null, question_id: 'q1' }]);
 });
@@ -259,7 +262,10 @@ test('failures: retried, parked until the reset, or final', async () => {
   assert.ok(limited.row().parked_until > Date.now() + 50_000);
 
   const loggedOut = play([[{ fail: 'unexpected status 401 Unauthorized: x' }]]);
+  let pausedInTime = null;
+  loggedOut.onPrint = (line) => { if (line.includes('→ failed')) pausedInTime = fs.existsSync(paths(world.home).queuePaused); };
   assert.equal(await loggedOut.start(), 'failed');
+  assert.equal(pausedInTime, true, 'the queue is paused before the slot is free');
   assert.deepEqual(loggedOut.fleetEvents().map(([type, p]) => [type, p.class]), [['LEAD_FAILED', 'auth']]);
   assert.ok(fs.existsSync(paths(world.home).queuePaused), 'nobody else is started into the same wall');
   fs.rmSync(paths(world.home).queuePaused);
@@ -283,6 +289,15 @@ test('a resume that lands on another thread is stopped at once', async () => {
   assert.match(lead.row().reason, /^thread: codex started thread 019a0000-0000/);
   assert.equal(lead.row().thread_id, first, 'the real history can still be found');
   assert.equal(pending(world.home, lead.id).length, 1, 'and the answer is not lost');
+});
+
+test('a damaged thread id fails the lead before codex can make an empty thread of it', async () => {
+  const lead = play([[DONE]]);
+  updateFleet(world.home, (fleet) => { getRow(fleet, lead.id).thread_id = 'garbage'; });
+  assert.equal(await lead.start(), 'failed');
+  assert.equal(lead.calls(), 0);
+  assert.match(lead.row().reason, /^thread: .*garbage/);
+  assert.deepEqual(lead.fleetEvents().map(([type, payload]) => [type, payload.class]), [['LEAD_FAILED', 'thread']]);
 });
 
 test('setup runs once, before the lead, and its failure is final', async () => {

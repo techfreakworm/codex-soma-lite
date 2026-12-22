@@ -105,6 +105,16 @@ test('a restart goes on with the same thread and session, unless a new one is as
   await s.stop(running);
 });
 
+test('a damaged thread id costs the orchestrator its memory, not its work', async (t) => {
+  const s = scene(t, [[]]);
+  writeJsonAtomic(s.p.orch.runner, { session: 'orch-1', thread_id: 'garbage' });
+  s.tell('one');
+  const running = s.start();
+  await waitFor(() => s.calls() === 1, { what: 'a turn' });
+  assert.notEqual(s.call(0).argv[1], 'resume');
+  assert.equal(await s.stop(running), 'stopped');
+});
+
 test('news that another orchestrator has read is not read again', async (t) => {
   const s = scene(t, [[]]);
   s.tell('old');

@@ -185,7 +185,7 @@ async function doctor(args) {
   const version = await codexVersion();
   if (!version) add('FAIL', 'codex', 'not found on PATH');
   else if (version.startsWith(TESTED_CODEX)) add('ok', 'codex', version);
-  else add('warn', 'codex', `${version}, but this was tested with ${TESTED_CODEX}x. Run "npm run test:contract" before you trust it with work`);
+  else add('warn', 'codex', `${version}, but this was tested with ${TESTED_CODEX}x. "CODEX_SOMA_ANY_CODEX=1 npm run test:contract" shows what changed`);
   if (version) {
     const login = await run('codex', ['login', 'status']);
     add(login.code === 0 ? 'ok' : 'FAIL', 'codex login', login.code === 0 ? 'logged in' : 'not logged in; run "codex login"');

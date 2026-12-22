@@ -215,7 +215,13 @@ your own sessions; skip them until this project has been tested with the newer v
 the version isn't the tested one.
 
 `npm run test:contract` checks everything the fleet relies on against the real `codex` binary, with a scripted model: no
-login, no quota.
+login, no quota. It skips versions that nobody has looked at. To see what a newer one changed, run it on purpose:
+
+```sh
+CODEX_SOMA_ANY_CODEX=1 npm run test:contract
+```
+
+If everything passes, the fleet should work with that version. If not, the names of the failing tests say what changed.
 
 ## Where things are
 

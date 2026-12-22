@@ -4,6 +4,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PACKAGE_ROOT, waitFor } from '../helpers.mjs';
+import { toolOutputs } from '../fixtures/fake-provider.mjs';
+import { createFleet } from '../integration/support.mjs';
 
 export const STUB_BUS = path.join(PACKAGE_ROOT, 'test/fixtures/stub-bus.mjs');
 
@@ -69,3 +71,65 @@ export function rollout(codexHome, thread) {
 }
 
 export const readLog = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+
+let fleets = 0;
+/**
+ * A fleet like that of the integration tests, but with the real codex. Its `codex` is a wrapper that puts the
+ * provider's flags, and `flags`, behind the runner's own, and then becomes the real binary: pids, signals, sandbox and
+ * rollouts are the real ones. `replies` is the script of the model for the whole fleet, across leads and turns.
+ * Adds to the fleet:
+ *   requests()   the bodies codex sent       outputs()   what the model saw of its commands and tools, in order
+ *   argvs()      the command lines of `codex exec`, as the runner wrote them
+ */
+export function realFleet(t, provider, { replies, flags = [], config = {}, ...options }) {
+  fleets += 1;
+  const name = `fleet${fleets}`;
+  provider.script(name, replies);
+  const quote = (word) => `'${word.replaceAll("'", "'\\''")}'`;
+  let log;
+  const fleet = createFleet(t, {
+    ...options,
+    // The built-in model list of 0.174 has no gpt-6.3-astra; without a login codex would give it other tools.
+    config: { lead: { model: 'gpt-6-luna', effort: 'low' }, orch: { model: 'gpt-6-luna', effort: 'low', tokens: 3_000_000 }, ...config },
+    install(world) {
+      log = path.join(world.dir, 'argv');
+      fs.mkdirSync(log);
+      fs.writeFileSync(path.join(world.bin, 'codex'), [
+        '#!/bin/sh',
+        `[ "$1" = exec ] || exec ${quote(CODEX)} "$@"`,
+        `printf '%s\\0' "$@" > ${quote(log)}/$$`,
+        'left=$#',
+        'while [ "$left" -gt 0 ]; do',
+        '  word=$1; shift; left=$((left - 1))',
+        `  [ "$word" = -- ] && set -- "$@" ${[...provider.flags(name), ...flags].map(quote).join(' ')}`,
+        '  set -- "$@" "$word"',
+        'done',
+        `exec ${quote(CODEX)} "$@"`, '',
+      ].join('\n'), { mode: 0o755 });
+      return { log: () => [], assertClean() {} };
+    },
+  });
+  fleet.name = name;
+  fleet.requests = () => provider.requests(name);
+  fleet.outputs = () => toolOutputs(fleet.requests().at(-1));
+  fleet.argvs = () => fs.readdirSync(log).map((file) => path.join(log, file)).sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs)
+    .map((file) => fs.readFileSync(file, 'utf8').split('\0').slice(0, -1));
+  return fleet;
+}
+
+/** The values of `-c` in a command line. */
+export const overrides = (argv) => argv.flatMap((word, i) => (argv[i - 1] === '-c' ? [word] : []));
+
+/** Asks `codex app-server` one question over stdio. It drops what it is doing when stdin closes, so wait for the answer. */
+export async function askAppServer(method, params, { env, cwd }) {
+  const run = start(CODEX, ['app-server', '--listen', 'stdio://'], { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+  for (const message of [
+    { id: 0, method: 'initialize', params: { clientInfo: { name: 'test', version: '0' }, capabilities: { experimentalApi: true } } },
+    { method: 'initialized' }, { id: 1, method, params },
+  ]) run.child.stdin.write(`${JSON.stringify(message)}\n`);
+  try {
+    return (await waitFor(() => run.events.find((message) => message.id === 1), { what: `codex app-server to answer ${method}` })).result;
+  } finally {
+    run.child.kill();
+  }
+}

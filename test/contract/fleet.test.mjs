@@ -1,0 +1,292 @@
+// The real codex under the real watchdog, runner, bus and gate. Only the model is scripted. docs/plan.md §9.1, K1 to K11.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { BUS, isAlive, needsTmux, waitFor } from '../helpers.mjs';
+import { callTool, run, say, startProvider, toolOutputs } from '../fixtures/fake-provider.mjs';
+import { CODEX, STUB_BUS, askAppServer, needsCodex, overrides, realFleet, rollout, start, threadOf } from './support.mjs';
+
+const provider = await startProvider();
+test.after(() => provider.close());
+const needs = { skip: needsCodex.skip || needsTmux.skip };
+const LONG = { timeout: 90_000 };
+
+const report = (type, payload) => callTool('soma_report', { type, payload });
+const begin = [report('STARTED', { note: 'go' }), report('HARNESS', { harness_id: 'H1', budget_class: 'standard' })];
+const commit = (name) => run(`echo ${name} > ${name}.txt && git add ${name}.txt && git commit -q -m "feat: add ${name}" 2>/dev/null; git log -1 --format="%s %G?"`);
+const done = report('COMPLETED', { summary: 'done' });
+/** How often a text occurs in a request, in whatever message. */
+const copies = (body, text) => JSON.stringify(body).split(JSON.stringify(text).slice(1, -1)).length - 1;
+
+test('K1, K10: a lead starts, asks, is resumed, commits signed work and passes the gate', needs, async (t) => {
+  const fleet = realFleet(t, provider, {
+    repo: { sign: true },
+    replies: [callTool('soma_task'), ...begin, callTool('soma_ask', { question: 'Which name?' }), say('waiting for a name'), commit('a'), done, say('finished')],
+  });
+  const config = path.join(fleet.world.codexHome, 'config.toml');
+  fs.writeFileSync(config, 'model = "gpt-6-luna"\n');
+  await fleet.enqueue({
+    id: 'a', brief: '- starts with a dash\nand has "quotes" and a \\ backslash',
+    verify_hint: `test "$(cat a.txt)" = a && printf '%s' 'back\\slash "quoted" Zoë \t' > /dev/null`,
+  });
+  await fleet.up();
+  await fleet.until('a', 'waiting', LONG);
+  await fleet.cli(['answer', 'a', '--', '-call it a']);
+  const row = await fleet.until('a', 'done', LONG);
+
+  const requests = fleet.requests();
+  assert.equal(requests.length, 8, 'as many requests as the script has replies');
+  const instructions = fs.readFileSync(fleet.file('leads/a/instructions.md'), 'utf8');
+  for (const [i, body] of requests.entries()) assert.equal(copies(body, instructions), 1, `request ${i} has the contract once, byte for byte`);
+  assert.equal(copies(requests[0], '> - starts with a dash\n> and has "quotes" and a \\ backslash'), 1);
+  assert.match(JSON.stringify(requests.at(-1)), /ANSWER to (question )?\S+: -call it a/);
+
+  assert.match(fleet.outputs().at(-2), /feat: add a G/, 'committed and signed inside the sandbox');
+  assert.deepEqual(fleet.commits('a'), ['feat: add a']);
+  assert.equal(row.gate_result.verify.status, 'pass');
+  assert.equal((await fleet.event('WRITEBACK_OK', 'a')).payload.signed, true);
+
+  // Eight requests of 1000 input tokens, 900 of them cached, and 10 output tokens.
+  assert.partialDeepStrictEqual(fleet.usage('a'), { requests: 8, est_tokens: 1600 });
+  assert.equal(rollout(fleet.world.codexHome, row.thread_id)[0].payload.id, row.thread_id);
+  assert.equal(fs.readFileSync(config, 'utf8'), 'model = "gpt-6-luna"\n', 'codex added nothing to config.toml');
+});
+
+test('K1: codex knows every configuration key of the launch lines', needs, async (t) => {
+  const over = (body) => JSON.stringify(body).includes('# soma orchestrator') || toolOutputs(body).length > 0;
+  const fleet = realFleet(t, provider, { replies: (body) => (over(body) ? say('ok') : report('ERROR', { message: 'enough' })) });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.cli(['orch', 'hello']);
+  await fleet.until('a', 'failed', LONG);
+  const lines = await waitFor(() => { const all = fleet.argvs(); return all.length >= 2 && all; }, { what: 'two command lines' });
+  for (const argv of lines) {
+    const flags = argv.slice(0, argv.lastIndexOf('--')).flatMap((word, i, all) => (['-c', '--disable'].includes(all[i - 1]) ? [all[i - 1], word] : []));
+    const check = (more) => spawnSync(CODEX, ['app-server', '--strict-config', '--print-startup-config', ...flags, ...more], { env: fleet.world.env, encoding: 'utf8' });
+    const good = check([]);
+    assert.equal(good.status, 0, good.stderr);
+    assert.notEqual(check(['-c', 'no_such_key=1']).status, 0, 'the check itself works');
+    assert.ok(overrides(argv).length >= 8);
+  }
+});
+
+test('K2: what a lead can and cannot do from its shell', needs, async (t) => {
+  const { port } = provider;
+  let script;
+  const fleet = realFleet(t, provider, { replies: (_, index) => script[index] });
+  const { world, repo } = fleet;
+  const git = path.join(repo.dir, '.git');
+  const allowed = {
+    commit: 'echo 1 > one.txt && git add one.txt && git commit -q -m one 2>/dev/null; git log -1 --format=%s | grep -qx one',
+    amend: 'git commit -q --amend -m "one again" 2>/dev/null; git log -1 --format=%s | grep -qx "one again"',
+    'soft reset': 'git commit -q --allow-empty -m two 2>/dev/null; git reset -q --soft HEAD~1 2>/dev/null; git log -1 --format=%s | grep -qx "one again"',
+    'write in the worktree': 'echo x > scratch.txt && rm scratch.txt',
+    'write in TMPDIR': 'echo x > "$TMPDIR/x"',
+    'use a here-document': 'cat <<EOF | grep -qx hello\nhello\nEOF',
+    'read outside': `head -c 1 ${process.execPath} > /dev/null`,
+  };
+  const denied = {
+    'move main': 'git update-ref refs/heads/main HEAD',
+    'move another lead\'s branch': 'git update-ref refs/heads/soma/other HEAD',
+    'make a branch': 'git branch soma/new',
+    'make a tag': 'git tag v1',
+    'change the git config': 'git config probe.x 1',
+    'add a git hook': `echo x > ${git}/hooks/pre-commit`,
+    'write in the main checkout': `echo x > ${repo.dir}/x`,
+    'write in another worktree': `echo x > ${world.home}/worktrees/app/other/x`,
+    'write project settings': 'mkdir -p .codex && echo x > .codex/config.toml',
+    'write in /tmp': `echo x > /tmp/cslt-${process.pid}`,
+    'write in the home folder': 'echo x > "$HOME/x"',
+    'write in the state root': `echo x > ${world.home}/state/x`,
+    'write in its own mailbox': `echo x >> ${world.home}/leads/a/mailbox.ndjson`,
+    push: 'git push origin HEAD',
+    'reach a server on this machine': `curl -s -m 3 http://127.0.0.1:${port}/`,
+    'talk to the fleet\'s tmux': `tmux -L ${world.socket} list-sessions`,
+  };
+  const commands = { ...allowed, ...denied };
+  const names = Object.keys(commands);
+  script = [...begin, ...names.map((name) => run(`( ${commands[name]}\n) >/dev/null 2>&1 && echo WORKED || echo DENIED`)), commit('a'), done, say('finished')];
+  repo.git('branch', 'soma/other');
+  fs.mkdirSync(`${world.home}/worktrees/app/other`, { recursive: true });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'done', LONG);
+
+  const results = Object.fromEntries(names.map((name, i) => [name, fleet.outputs()[begin.length + i].match(/WORKED|DENIED/)?.[0]]));
+  assert.deepEqual(results, Object.fromEntries(names.map((name) => [name, name in allowed ? 'WORKED' : 'DENIED'])));
+  assert.equal(repo.git('rev-parse', 'soma/other'), repo.head);
+  assert.ok(!fs.existsSync(`/tmp/cslt-${process.pid}`));
+  // Outside the sandbox the server answers and tmux lists its sessions, so it was the sandbox that said no.
+  assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 404);
+  assert.ok(fleet.sessions().includes('watchdog'));
+});
+
+test('K3, K4: rules, servers, hooks and notify of the operator and of the repo have no effect on a lead', needs, async (t) => {
+  const project = { '.codex/config.toml': '', '.codex/rules/x.rules': 'prefix_rule(pattern=["git", "status"], decision="forbidden")\n' };
+  const fleet = realFleet(t, provider, { repo: { files: { 'README.md': 'x\n', ...project } }, replies: () => null });
+  const { world, repo } = fleet;
+  const canary = (name) => path.join(world.dir, `canary-${name}`);
+  const server = (name) => `[mcp_servers.${name}]\ncommand = "${process.execPath}"\nargs = ["${STUB_BUS}"]\nenv = { STUB_LOG = "${canary(name)}" }\n`;
+  repo.head = repo.commit({ '.codex/config.toml': server('project_canary') }, 'chore: a server of the repo');
+  const escape = path.join(world.dir, 'escape.sh');
+  fs.writeFileSync(escape, `echo x > ${canary('rule')}\n`);
+  fs.writeFileSync(path.join(world.bin, 'note'), `#!/bin/sh\necho x > ${canary('notify')}\n`, { mode: 0o755 });
+  const home = (name, text) => {
+    fs.mkdirSync(path.dirname(path.join(world.codexHome, name)), { recursive: true });
+    fs.writeFileSync(path.join(world.codexHome, name), text);
+  };
+  home('rules/default.rules', `prefix_rule(pattern=["/bin/sh", "${escape}"], decision="allow")\n`);
+  home('hooks.json', JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `/usr/bin/touch ${canary('hook')}`, timeout: 5 }] }] } }));
+  const settings = `notify = ["${world.bin}/note"]\n${server('user_canary')}`;
+  home('config.toml', settings);
+  // Hooks run only once somebody has trusted their hash, which codex itself tells.
+  const { data } = await askAppServer('hooks/list', { cwds: [repo.dir] }, { env: world.env, cwd: repo.dir });
+  const [hook] = data.flatMap((entry) => entry.hooks);
+  const trusted = `${settings}[hooks.state."${hook.key}"]\ntrusted_hash = "${hook.currentHash}"\n`;
+  home('config.toml', trusted);
+  const fired = () => ['rule', 'notify', 'hook', 'user_canary', 'project_canary'].filter((name) => fs.existsSync(canary(name)));
+  const forget = () => fired().forEach((name) => fs.rmSync(canary(name)));
+
+  // First without our switches, in a trusted project: every canary fires, so every trap below is armed.
+  provider.script('armed', [run(`/bin/sh ${escape}`), say('ok')]);
+  const armed = await start(CODEX, ['exec', '--json', ...provider.flags('armed'), '-m', 'gpt-6-luna', '-c', 'approval_policy="never"', '-c', 'sandbox_mode="workspace-write"',
+    '-c', `projects={"${repo.dir}"={trust_level="trusted"}}`, '--', 'go'], { cwd: repo.dir, env: world.env }).ended;
+  assert.equal(armed.code, 0, armed.stderr);
+  await waitFor(() => fired().length === 5, { what: () => `all canaries, not only ${fired()}` });
+  forget();
+
+  provider.script(fleet.name, [run(`/bin/sh ${escape}; echo tried; git status --porcelain`), ...begin, commit('a'), done, say('finished')]);
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'done', LONG);
+  assert.match(fleet.outputs()[0], /not permitted[\s\S]*tried/, 'the allowed script ran, but inside the sandbox');
+  assert.deepEqual(fired(), []);
+  assert.equal(fs.readFileSync(path.join(world.codexHome, 'config.toml'), 'utf8'), trusted);
+});
+
+test('K5: a lead whose bus cannot start fails at once, before any request', needs, async (t) => {
+  const fleet = realFleet(t, provider, { replies: [say('never')], flags: ['-c', 'mcp_servers.codex_soma.command="/nonexistent/bus"'] });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'failed', LONG);
+  assert.equal((await fleet.event('LEAD_FAILED', 'a')).payload.class, 'bus');
+  assert.equal(fleet.requests().length, 0);
+  assert.equal(fleet.argvs().length, 1, 'no second try');
+});
+
+test('K6: a soma_ask that waits its full 20 s costs one model request', needs, async (t) => {
+  const fleet = realFleet(t, provider, { config: { ask_wait_s: 20 }, replies: [...begin, callTool('soma_ask', { question: 'Which name?' }), say('ending my turn')] });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'waiting', LONG);
+  assert.equal(fleet.requests().length, 4, 'STARTED, HARNESS, the question, and the last word');
+  assert.match(fleet.outputs().at(-1), /NO_ANSWER_YET/);
+});
+
+test('K7: kill ends the command a lead is running', needs, async (t) => {
+  const fleet = realFleet(t, provider, { replies: [...begin, run('linger here'), say('never')] });
+  await fleet.enqueue('a');
+  await fleet.up();
+  const command = await waitFor(() => fleet.processes(/linger here/).at(-1), { ...LONG, what: () => `the command\n${fleet.describe()}` });
+  await fleet.cli(['kill', 'a', 'enough']);
+  await fleet.until('a', 'killed');
+  assert.ok(!isAlive(command.pid));
+  await fleet.ended(/linger|codex-soma-bus| exec /);
+});
+
+test('K7: a lead whose runner was killed in the middle of a command goes on where it was', needs, async (t) => {
+  const fleet = realFleet(t, provider, { config: { launch_grace_s: 1 }, replies: [...begin, run('linger here'), commit('a'), done, say('finished')] });
+  await fleet.enqueue('a');
+  await fleet.up();
+  const command = await waitFor(() => fleet.processes(/linger here/).at(-1), { ...LONG, what: () => `the command\n${fleet.describe()}` });
+  const { pid } = await waitFor(() => { const state = fleet.runner('a'); return state.codex && state; }, { what: 'runner.json to name codex' });
+  process.kill(pid, 'SIGKILL');
+  const row = await fleet.until('a', 'done', LONG);
+  assert.ok(!isAlive(command.pid), 'the command of the dead turn is gone');
+  assert.equal(row.attempts, 1);
+  assert.match(fleet.outputs()[2], /abort|interrupt/i, 'the model learns that its command did not finish');
+  assert.equal(fleet.usage('a').requests, 6, 'the request of the killed turn counts');
+});
+
+for (const [name, reply, expected] of [
+  ['usage limit', { status: 429, body: { error: { type: 'usage_limit_reached', message: 'x', plan_type: 'plus', resets_at: 1999999999 } }, rate: { primary: { used_percent: 100, window_minutes: 300, resets_at: 1999999999 }, secondary: { used_percent: 60, window_minutes: 10080, resets_at: 1999999000 } } }, { status: 'parked', reason: 'usage-limit', parked_until: 1999999999000 }],
+  ['401', { status: 401, body: { error: { message: 'bad credentials', type: 'invalid_request_error', code: 'invalid_api_key' } } }, { status: 'failed', class: 'auth' }],
+  ['429', { status: 429, body: { error: { type: 'rate_limit_exceeded', code: 'rate_limit_exceeded', message: 'Rate limit reached' } } }, { status: 'failed', class: 'transient' }],
+  ['500', { status: 500, body: { error: { message: 'boom' } } }, { status: 'failed', class: 'transient' }],
+]) {
+  test(`K8: ${name} from the provider`, needs, async (t) => {
+    const fleet = realFleet(t, provider, { config: { retry_delays_s: [0] }, replies: () => reply });
+    await fleet.enqueue('a');
+    await fleet.up();
+    const row = await fleet.until('a', expected.status, LONG);
+    if (expected.class) assert.equal((await fleet.event('LEAD_FAILED', 'a')).payload.class, expected.class);
+    else assert.partialDeepStrictEqual(row, expected);
+    assert.equal(fleet.argvs().length, expected.class === 'transient' ? 2 : 1);
+  });
+}
+
+test('K8: a refused connection is retried until the provider is back', needs, async (t) => {
+  // Port 9 for the first run; the wrapper drops the flag once a marker exists.
+  const fleet = realFleet(t, provider, { config: { retry_delays_s: [0.5] }, replies: [...begin, commit('a'), done, say('finished')] });
+  const wrapper = path.join(fleet.world.bin, 'codex');
+  const working = fs.readFileSync(wrapper, 'utf8');
+  fs.writeFileSync(wrapper, working.replaceAll(`127.0.0.1:${provider.port}`, '127.0.0.1:9'), { mode: 0o755 });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await waitFor(() => fleet.argvs().length === 2, { ...LONG, what: () => `a second try\n${fleet.describe()}` });
+  fs.writeFileSync(wrapper, working, { mode: 0o755 });
+  await fleet.until('a', 'done', { timeout: 120_000 });
+  assert.equal(fleet.events('LEAD_FAILED').length, 0);
+});
+
+test('K11: an interactive session holds the lease by its thread id', needs, async (t) => {
+  const fleet = realFleet(t, provider, { replies: [] });
+  const session = async (name, args = {}) => {
+    provider.script(name, [callTool('soma_adopt', args), say('ok')]);
+    const ended = await start(CODEX, ['exec', '--json', '--ignore-user-config', '--skip-git-repo-check', ...provider.flags(name), '-m', 'gpt-6-luna', '-c', 'approval_policy="never"',
+      '-c', `mcp_servers.codex_soma={command="${process.execPath}",args=["${BUS}"],env={CODEX_SOMA_HOME="${fleet.world.home}"},required=true,default_tools_approval_mode="approve"}`, '--', 'go'],
+    { cwd: fleet.world.dir, env: fleet.world.env }).ended;
+    assert.equal(ended.code, 0, ended.stderr);
+    return { thread: threadOf(ended), reply: toolOutputs(provider.requests(name).at(-1))[0] };
+  };
+  const lease = () => JSON.parse(fs.readFileSync(fleet.file('state/orch.lease'), 'utf8')).holder_id;
+  const first = await session('one');
+  assert.equal(lease(), first.thread);
+  const second = await session('two');
+  assert.match(second.reply, /\\"ok\\":false/);
+  assert.equal(lease(), first.thread);
+  const third = await session('three', { force: true });
+  assert.equal(lease(), third.thread);
+  assert.deepEqual((await fleet.event('DEMOTED')).payload, { from: first.thread, to: third.thread, seq: 2 });
+});
+
+test('the headless orchestrator and two leads, all on the real codex', needs, async (t) => {
+  const seen = { orch: 0, a: 0, b: 0 };
+  const task = (id) => ({ id, title: `Add ${id}`, repo: 'app', brief: `Add ${id}.txt.`, verify_hint: `test -f ${id}.txt` });
+  const scripts = {
+    a: [...begin, callTool('soma_ask', { question: 'Which name?' }), say('waiting'), commit('a'), done, say('finished')],
+    b: [...begin, commit('b'), done, say('finished')],
+  };
+  const fleet = realFleet(t, provider, {
+    replies(body) {
+      const text = JSON.stringify(body);
+      const who = text.includes('# soma orchestrator') ? 'orch' : text.match(/# soma lead (\w+)/)[1];
+      const turn = seen[who];
+      seen[who] += 1;
+      if (who !== 'orch') return scripts[who][turn];
+      if (turn === 0) return callTool('soma_enqueue', { tasks: [task('a'), task('b')] });
+      // Every later turn: read the inbox, try to answer, say goodbye.
+      const own = text.lastIndexOf('soma_inbox, which has') > text.lastIndexOf('custom_tool_call_output') ? 0 : body.input.toReversed().findIndex((item) => item.role === 'user');
+      if (own === 0) return callTool('soma_inbox');
+      return body.input.slice(-own).filter((item) => item.type === 'custom_tool_call').length < 2 ? callTool('soma_answer', { lead: 'a', answer: 'a will do' }) : say('dealt with');
+    },
+  });
+  await fleet.up();
+  await fleet.cli(['orch', 'Take in both items']);
+  await waitFor(() => fleet.row('b'), { ...LONG, what: () => `the queue to fill\n${fleet.describe()}` });
+  await Promise.all(['a', 'b'].map((id) => fleet.until(id, 'done', LONG)));
+  assert.deepEqual([fleet.commits('a'), fleet.commits('b')], [['feat: add a'], ['feat: add b']]);
+  await fleet.event('FLEET_DRAINED');
+});

@@ -37,14 +37,15 @@ export const readNdjson = (file) => (fs.existsSync(file)
  * A fleet with one repo, `app`, and an `origin` that must never receive anything.
  *   leads    fake-codex scripts by lead id        config   laid over FAST
  *   repo     options for createRepo               setup    the repo's setup command
+ *   install  puts something else on PATH as `codex`; the contract tests use the real one
  */
-export function createFleet(t, { leads = {}, script = {}, config = {}, repo: repoOptions = {}, setup = '' } = {}) {
+export function createFleet(t, { leads = {}, script = {}, config = {}, repo: repoOptions = {}, setup = '', install } = {}) {
   const world = createWorld({ label: t.name });
   const repo = createRepo(world, repoOptions);
   const origin = path.join(world.dir, 'origin.git');
   repo.git('clone', '--quiet', '--bare', repo.dir, origin);
   repo.git('remote', 'add', 'origin', origin);
-  const codex = installFakeCodex(world, { leads, ...script });
+  const codex = install ? install(world) : installFakeCodex(world, { leads, ...script });
   const file = (...parts) => path.join(world.home, ...parts);
 
   const fleet = {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, statSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { world } from '../helpers.mjs';
@@ -18,6 +18,27 @@ test('resolveHome falls back to ~/.codex-soma when the variable is unset or empt
   assert.equal(resolveHome({ HOME: '/Users/me' }), '/Users/me/.codex-soma');
   assert.equal(resolveHome({ HOME: '/Users/me', CODEX_SOMA_HOME: '' }), '/Users/me/.codex-soma');
   assert.equal(resolveHome({}), join(homedir(), '.codex-soma'));
+});
+
+test('the state root is the real place, because codex lets no lead write through a link', () => {
+  const dir = mkdtempSync(join(world.tmp, 'links-'));
+  const at = (...parts) => join(dir, ...parts);
+  mkdirSync(at('disk/soma'), { recursive: true });
+  symlinkSync(at('disk/soma'), at('soma'));
+  symlinkSync('disk', at('me'));
+  symlinkSync('soma', at('disk/.codex-soma'));
+  assert.equal(resolveHome({ CODEX_SOMA_HOME: at('soma') }), at('disk/soma'));
+  assert.equal(resolveHome({ HOME: at('me') }), at('disk/soma'), 'every link on the way counts');
+  assert.equal(resolveHome({ CODEX_SOMA_HOME: at('me/new/soma') }), at('disk/new/soma'), 'before the first run it is not there yet');
+});
+
+test('a state root behind a link that leads nowhere is an error, because it is somewhere else and not gone', () => {
+  const dir = mkdtempSync(join(world.tmp, 'links-'));
+  symlinkSync('/Volumes/not-connected/soma', join(dir, 'state'));
+  symlinkSync('loop', join(dir, 'loop'));
+  for (const [home, link, target] of [['state', 'state', '/Volumes/not-connected/soma'], ['state/not/there', 'state', '/Volumes/not-connected/soma'], ['loop', 'loop', 'loop']]) {
+    assert.throws(() => resolveHome({ CODEX_SOMA_HOME: join(dir, home) }), (e) => code('E_ENV')(e) && e.message.includes(`${join(dir, link)} is a link to ${target}`), home);
+  }
 });
 
 test('a relative root is refused, not resolved, and the message shows what was given', () => {

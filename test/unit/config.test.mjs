@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { world } from '../helpers.mjs';
 import { SomaError, paths } from '../../lib/paths.mjs';
@@ -177,6 +177,20 @@ test('a closed home can open single places, but not take back what makes it clos
     writeFileSync(paths(home).config, JSON.stringify(closed(place)));
     assert.throws(() => loadConfig(home), (e) => e.message.includes(`repos.app.read names "${place}", which opens the state root`), place);
   }
+});
+
+test('a link does not get around these rules', () => {
+  const home = homeWith();
+  const link = (name, target) => { symlinkSync(target, join(home, name)); return join(home, name); };
+  const refusal = (settings) => {
+    writeFileSync(paths(home).config, JSON.stringify(settings));
+    try { return loadConfig(home).warnings.join(); } catch (e) { return e.message; }
+  };
+  for (const dir of [join(home, 'elsewhere/app'), join(process.env.HOME, '.ssh')]) mkdirSync(dir, { recursive: true });
+  assert.match(refusal({ repos: { app: { path: link('app', join(home, 'elsewhere/app')) } }, deny_read: [join(home, 'elsewhere')] }), /repos\.app\.path is inside/);
+  assert.match(refusal(app({ home: 'closed', read: [link('me', process.env.HOME)] })), /which opens the whole home/);
+  assert.match(refusal(app({ home: 'closed', read: [link('state', home)] })), /which opens the state root/);
+  assert.match(refusal(app({ home: 'closed', read: [link('keys', join(process.env.HOME, '.ssh'))] })), /"~\/\.ssh" is closed to every lead/);
 });
 
 test('an entry in read that does nothing is pointed out', () => {

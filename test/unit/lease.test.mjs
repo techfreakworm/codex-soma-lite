@@ -120,7 +120,7 @@ test('a damaged lease is an error, and only force replaces it', () => {
   const home = newHome();
   for (const text of ['{', '{}', '[]', '"x"']) {
     writeFileSync(paths(home).lease, text);
-    assert.throws(() => readLease(home), code('E_CORRUPT'), text);
+    assert.throws(() => readLease(home), (e) => e.code === 'E_CORRUPT' && /orch\.lease/.test(e.message) && /with force/.test(e.message), text);
     assert.throws(() => acquire(home, session('thread-b'), { deps: at(T) }), code('E_CORRUPT'), text);
     assert.equal(acquire(home, session('thread-b'), { force: true, deps: at(T) }).ok, true, text);
     release(home, 'thread-b');

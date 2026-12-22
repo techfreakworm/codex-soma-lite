@@ -1,6 +1,7 @@
 // The completion gate: five checks, one fix round, then it is over. docs/plan.md §4.5.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { needsTmux, waitFor } from '../helpers.mjs';
 import { change, completed, createFleet, goodTurn, harness, started } from './support.mjs';
@@ -191,6 +192,26 @@ test('trailers are allowed when forbid_trailers is off', needsTmux, async (t) =>
   await fleet.enqueue('a');
   await fleet.up();
   await fleet.until('a', 'done');
+});
+
+test('a key that only the ssh agent has signs as well, and no lead ever sees the agent', needsTmux, async (t) => {
+  const PRINT = 'echo "agent: ${SSH_AUTH_SOCK:-none}"';
+  const fleet = createFleet(t, { repo: { sign: true }, leads: { a: [[{ sh: PRINT }, started, harness(), change('a'), completed()]] } });
+  const { world, repo } = fleet;
+  const socket = `/tmp/cslt-${process.pid}.agent`; // a longer path can't be a socket
+  const agent = spawn('ssh-agent', ['-D', '-a', socket], { env: world.env, stdio: 'ignore' });
+  t.after(() => { agent.kill(); fs.rmSync(socket, { force: true }); });
+  await waitFor(() => fs.existsSync(socket), { what: 'the agent' });
+  world.env.SSH_AUTH_SOCK = socket;
+  const added = spawnSync('ssh-add', ['-q', repo.signingKey], { env: world.env, encoding: 'utf8' });
+  assert.equal(added.status, 0, added.stderr);
+  fs.rmSync(repo.signingKey);
+  repo.git('config', 'user.signingkey', `${repo.signingKey}.pub`);
+  await fleet.enqueue('a');
+  await fleet.up();
+  const row = await fleet.until('a', 'done');
+  assert.equal(repo.git('log', '-1', '--format=%G? %s', 'soma/a'), 'G feat: add a', row.gate_result.facts.sign_error);
+  assert.equal(fleet.codex.log('shell').find(({ command }) => command === PRINT).output.trim(), 'agent: none');
 });
 
 test('commits that a lead merges from a remote branch stay as they are, and are not held against it', needsTmux, async (t) => {

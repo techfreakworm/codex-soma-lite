@@ -10,6 +10,7 @@ import { pidStart, readJson, writeJsonAtomic } from '../../lib/fsutil.mjs';
 import { pending } from '../../lib/mailbox.mjs';
 import { paths } from '../../lib/paths.mjs';
 import { createTmux } from '../../lib/tmux.mjs';
+import { prepare, recordTree } from '../../lib/worktree.mjs';
 
 /** A world with one repository in its config and a `codex` that answers what the CLI asks it. */
 function scene(t, settings = {}) {
@@ -155,6 +156,27 @@ test('an instruction reaches whoever holds the fleet', async (t) => {
   assert.match(await s.ok('tell', 'one'), /nobody.*codex-soma orch/i);
   writeJsonAtomic(s.p.lease, { seq: 4, holder_id: 'someone', kind: 'session', pid: null, pid_start: null, wake: null, heartbeat_at: Date.now() });
   assert.match(await s.ok('tell', 'two'), /passed on to the session/);
+});
+
+test('clean removes the worktree of a finished task, and its branch when that is safe', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  const tree = await prepare({ repo: s.repo.dir, repoKey: 'app', id: 'a', base: 'main', home: s.w.home });
+  recordTree(s.w.home, 'a', tree);
+  s.set('a', { status: 'running', worktree: tree.dir, branch: tree.branch, base_sha: tree.base_sha });
+  const busy = await s.cli('clean', 'a');
+  assert.deepEqual([busy.code, /a is running/.test(busy.err), fs.existsSync(tree.dir)], [3, true, true], busy.err);
+  s.set('a', { status: 'done' });
+  fs.writeFileSync(path.join(tree.dir, 'x.txt'), 'x');
+  for (const args of [['add', '.'], ['commit', '-qm', 'feat: x']]) assert.equal((await run('git', ['-C', tree.dir, ...args], { env: s.w.env })).code, 0);
+  const refused = await s.cli('clean', 'a', '--branch');
+  assert.deepEqual([refused.code, /1 commit.*not in main.*--force/.test(refused.err), fs.existsSync(tree.dir)], [3, true, true], refused.err);
+  assert.match(await s.ok('clean', 'a'), /soma\/a stays/);
+  assert.ok(!fs.existsSync(tree.dir));
+  assert.deepEqual([s.row('a').worktree, s.row('a').branch], [null, 'soma/a']);
+  assert.equal(s.repo.git('log', '-1', '--format=%s', 'soma/a'), 'feat: x');
+  assert.match((await s.cli('clean', 'a')).err, /has no worktree/);
+  assert.equal((await s.cli('clean', 'zzz')).code, 1);
 });
 
 test('events and digest read without marking anything as read', async (t) => {

@@ -9,7 +9,7 @@ import { enqueue, getRow, readFleet, updateFleet } from '../../lib/fleet.mjs';
 import { readJson, writeJsonAtomic } from '../../lib/fsutil.mjs';
 import { paths } from '../../lib/paths.mjs';
 import { judgeGate, resolveVerify, runGate, runVerify } from '../../lib/verify.mjs';
-import { prepare } from '../../lib/worktree.mjs';
+import { prepare, recordTree } from '../../lib/worktree.mjs';
 
 // A stand-in for `codex sandbox … -- command`: it records its arguments and runs the command, without any sandbox.
 fs.writeFileSync(path.join(world.bin, 'codex'), `#!${process.execPath}
@@ -52,7 +52,7 @@ test('a verify command that hangs is ended with everything it started', async ()
 
 // --------------------------------------------------------------------------------------------------------------- judge
 
-const FINE = { head: 'h', ahead: 1, dirty: [], signed: true, trailers: [], on_branch: true };
+const FINE = { head: 'h', ahead: 1, dirty: [], signed: true, trailers: [], on_branch: true, plain: true };
 const PASS = { status: 'pass', source: 'task', command: 'npm test', exit_code: 0, tail: '' };
 const judge = (facts = {}, verify = {}, more = {}) => judgeGate({ branch: 'soma/a', facts: { ...FINE, ...facts }, verify: { ...PASS, ...verify }, config: DEFAULTS, ...more });
 
@@ -82,6 +82,12 @@ test('however long the names and the output are, the reasons fit into one messag
   assert.ok(size < 15_000, `${size} bytes`);
 });
 
+test('a branch that is a link is refused, whatever is behind it', () => {
+  const { pass, reasons } = judge({ plain: false });
+  assert.equal(pass, false);
+  assert.match(reasons.join(), /soma\/a is only a link/);
+});
+
 test('trailers are allowed when the operator says so, and files our own verify left do not count', () => {
   assert.equal(judge({ trailers: ['x'] }, {}, { config: { ...DEFAULTS, forbid_trailers: false } }).pass, true);
   assert.equal(judge({ dirty: ['report.xml'] }, {}, { ignore: ['report.xml'] }).pass, true);
@@ -105,6 +111,7 @@ async function completing({ verify_hint = null } = {}) {
     enqueue(fleet, [{ id, title: 't', repo: `app${made}`, brief: 'b', verify_hint }], loadConfig(world.home).config, 1);
     Object.assign(getRow(fleet, id), { status: 'completing', worktree: tree.dir, branch: tree.branch, base_sha: tree.base_sha });
   });
+  recordTree(world.home, id, tree);
   const git = (...args) => run('git', ['-C', tree.dir, ...args]);
   const gate = () => readJson(paths(world.home).lead(id).gate);
   return { id, tree, git, gate, work: async (name) => { fs.writeFileSync(path.join(tree.dir, name), 'x\n'); await git('add', name); await git('commit', '-qm', `feat: ${name}`); } };
@@ -143,6 +150,15 @@ test('a check that something else ended is not a failure of the lead', async () 
   await runGate({ home: world.home, id: task.id });
   assert.equal(task.gate().state, 'error');
   assert.match(task.gate().message, /SIGKILL/);
+});
+
+test('the check puts the git folder back before anything looks at it', async () => {
+  const task = await completing({ verify_hint: 'true' });
+  await task.work('one.txt');
+  fs.writeFileSync(path.join(task.tree.gitdir, 'commondir'), '/nowhere\n');
+  await runGate({ home: world.home, id: task.id });
+  assert.equal(task.gate().state, 'done', task.gate().message);
+  assert.equal(fs.readFileSync(path.join(task.tree.gitdir, 'commondir'), 'utf8'), '../..\n');
 });
 
 test('a gate that cannot run says why instead of vanishing', async () => {

@@ -5,7 +5,16 @@ import path from 'node:path';
 import { createRepo, isAlive, waitFor, world } from '../helpers.mjs';
 import { run } from '../../lib/codex.mjs';
 import { paths } from '../../lib/paths.mjs';
-import { branchFacts, inspect, prepare, runSetup, writableRoots } from '../../lib/worktree.mjs';
+import { branchFacts, dirtyFiles, discard, prepare, readTree, recordTree, restoreGitFolder, runSetup, writableRoots } from '../../lib/worktree.mjs';
+
+// A stand-in for `codex sandbox … -- command`. It runs the command without a sandbox, and notes that it was asked to.
+const sandboxLog = path.join(world.dir, 'sandboxed');
+fs.writeFileSync(path.join(world.bin, 'codex'), `#!${process.execPath}
+const args = process.argv.slice(2); const at = args.indexOf('--');
+require('node:fs').appendFileSync(${JSON.stringify(sandboxLog)}, args.slice(at + 1).join(' ') + '\\n');
+process.exit(require('node:child_process').spawnSync(args[at + 1], args.slice(at + 2), { stdio: 'inherit' }).status ?? 1);
+`, { mode: 0o755 });
+const SANDBOX = { tmp: path.join(world.dir, 'sandbox-tmp'), env: world.env };
 
 let made = 0;
 /** A repository and a prepared worktree for task `id`. */
@@ -34,7 +43,7 @@ test('prepare cuts soma/<id> from the local base branch, in the state root', asy
   assert.equal((await inTree(tree.dir, 'branch', '--show-current')).stdout.trim(), `soma/${id}`);
   assert.equal(tree.common, fs.realpathSync(path.join(repo.dir, '.git')));
   assert.ok(tree.gitdir.startsWith(`${tree.common}/worktrees/`), tree.gitdir);
-  assert.deepEqual(await inspect(tree.dir), { gitdir: tree.gitdir, common: tree.common });
+  assert.deepEqual(tree.files, { commondir: '../..\n', gitdir: `${tree.dir}/.git\n`, 'config.worktree': null });
 });
 
 test('the git folder is asked for, not guessed: git renames a duplicate', async () => {
@@ -94,15 +103,125 @@ test("the repository's hooks don't run for our git commands", async () => {
   assert.ok(!fs.existsSync(note));
 });
 
-test('a lead may write its own ref and nothing beside it', () => {
-  assert.deepEqual(writableRoots({ gitdir: '/m/.git/worktrees/cr-1', common: '/m/.git', branch: 'soma/cr-1' }), [
-    '/m/.git/worktrees/cr-1', '/m/.git/objects', '/m/.git/refs/heads/soma/cr-1', '/m/.git/refs/heads/soma/cr-1.lock', '/m/.git/logs/refs/heads/soma/cr-1',
-  ]);
+test('a lead may write its own ref and what a commit needs, but no file that says where git looks', () => {
+  const roots = writableRoots({ gitdir: '/m/.git/worktrees/cr-1', common: '/m/.git', branch: 'soma/cr-1' });
+  for (const name of ['worktrees/cr-1/index', 'worktrees/cr-1/index.lock', 'worktrees/cr-1/HEAD.lock', 'worktrees/cr-1/logs/HEAD', 'objects', 'refs/heads/soma/cr-1', 'refs/heads/soma/cr-1.lock', 'logs/refs/heads/soma/cr-1']) {
+    assert.ok(roots.includes(`/m/.git/${name}`), name);
+  }
+  // A root covers everything below it, so neither these files nor a folder above them may be on the list.
+  for (const name of ['commondir', 'gitdir', 'config.worktree', 'HEAD', 'locked', 'info/attributes', 'hooks/post-commit', 'rebase-merge/git-rebase-todo']) {
+    const file = `/m/.git/worktrees/cr-1/${name}`;
+    assert.ok(!roots.some((root) => file === root || file.startsWith(`${root}/`)), name);
+  }
+});
+
+// ------------------------------------------------------------------------------------- a git folder that was tampered with
+
+/** Point the worktree at a shared folder of its own, whose settings would start a program for every changed file. */
+function tamper(tree) {
+  const own = path.join(tree.dir, 'own');
+  const ran = path.join(world.dir, `ran-${path.basename(tree.dir)}`);
+  fs.cpSync(tree.common, own, { recursive: true });
+  fs.appendFileSync(path.join(own, 'config'), `[filter "x"]\n\tclean = touch ${ran}; cat\n`);
+  fs.writeFileSync(path.join(tree.dir, '.gitattributes'), '* filter=x\n');
+  fs.writeFileSync(path.join(tree.dir, 'README.md'), '# FIXTURE\n'); // of the same size, or git need not look inside
+  fs.writeFileSync(path.join(tree.gitdir, 'commondir'), `${own}\n`);
+  return { ran: () => fs.existsSync(ran) };
+}
+
+test('our git commands go where the record says, not where the worktree says', async () => {
+  const { where } = await setup();
+  const tree = await prepare(where);
+  const planted = tamper(tree);
+  await inTree(tree.dir, 'status', '--porcelain');
+  assert.ok(planted.ran(), 'plain git falls for it, so this test tests something');
+  const fresh = await setup();
+  const other = await prepare(fresh.where);
+  const trap = tamper(other);
+  assert.ok((await dirtyFiles(other, { untouched: true })).includes('README.md'));
+  assert.ok((await branchFacts(other, SANDBOX)).dirty.includes('README.md'));
+  assert.ok(!trap.ran());
+});
+
+test('after a lead has worked, git looks at its files inside the sandbox only', async () => {
+  const { where } = await setup();
+  const tree = await prepare(where);
+  fs.rmSync(sandboxLog, { force: true });
+  await dirtyFiles(tree, { untouched: true });
+  assert.ok(!fs.existsSync(sandboxLog));
+  await branchFacts(tree, SANDBOX);
+  assert.match(fs.readFileSync(sandboxLog, 'utf8'), /^git .*status --porcelain/);
+  await assert.rejects(dirtyFiles(tree), 'nobody gets the unsafe way by leaving something out');
+});
+
+test('the git folder is put back as it was, without following a link', async () => {
+  const { where } = await setup();
+  const tree = await prepare(where);
+  assert.deepEqual(restoreGitFolder(tree), [], 'nothing to do');
+  const precious = path.join(world.dir, 'precious');
+  fs.writeFileSync(precious, 'mine');
+  const at = (name) => path.join(tree.gitdir, name);
+  fs.rmSync(at('commondir'));
+  fs.symlinkSync(precious, at('commondir'));
+  fs.rmSync(at('gitdir'));
+  fs.mkdirSync(path.join(at('gitdir'), 'deep'), { recursive: true });
+  fs.writeFileSync(at('config.worktree'), '[core]\n');
+  assert.deepEqual(restoreGitFolder(tree).sort(), ['commondir', 'config.worktree', 'gitdir']);
+  assert.equal(fs.readFileSync(precious, 'utf8'), 'mine');
+  assert.ok(fs.lstatSync(at('commondir')).isFile());
+  assert.equal(fs.readFileSync(at('commondir'), 'utf8'), '../..\n');
+  assert.equal(fs.readFileSync(at('gitdir'), 'utf8'), `${tree.dir}/.git\n`);
+  assert.ok(!fs.existsSync(at('config.worktree')));
+  fs.writeFileSync(path.join(tree.dir, '.git'), 'gitdir: /somewhere/else\n');
+  assert.deepEqual(restoreGitFolder(tree), ['.git']);
+  assert.equal((await inTree(tree.dir, 'rev-parse', '--absolute-git-dir')).stdout.trim(), tree.gitdir);
+});
+
+test('what is known about a worktree is written down where a lead cannot reach it', async () => {
+  const { id, where } = await setup();
+  const tree = await prepare(where);
+  assert.throws(() => readTree(world.home, id), { code: 'E_TREE' });
+  recordTree(world.home, id, tree);
+  assert.deepEqual(readTree(world.home, id), tree);
+});
+
+test('a branch that points at another one is not a branch of its own', async () => {
+  const { repo, id, where } = await setup();
+  const tree = await prepare(where);
+  assert.equal((await branchFacts(tree, SANDBOX)).plain, true);
+  const ref = path.join(tree.common, `refs/heads/soma/${id}`);
+  fs.writeFileSync(ref, 'ref: refs/heads/main\n');
+  assert.equal((await branchFacts(tree, SANDBOX)).plain, false);
+  await assert.rejects(discard(tree, { alsoBranch: true, force: true }), { code: 'E_BRANCH_FORGED' });
+  assert.equal(repo.git('rev-parse', 'main'), repo.head, 'and main is still there');
+  fs.rmSync(ref);
+  fs.symlinkSync('../main', ref);
+  assert.equal((await branchFacts(tree, SANDBOX)).plain, false);
+});
+
+test('a finished worktree is removed, and its branch only when asked and merged', async () => {
+  const { repo, id, where } = await setup();
+  const tree = await prepare(where);
+  await commit(tree.dir, 'work');
+  fs.writeFileSync(path.join(tree.dir, 'left over'), '');
+  const branches = () => repo.git('branch', '--format=%(refname:short)').split('\n').filter(Boolean).sort();
+  await assert.rejects(discard(tree, { alsoBranch: true }), { code: 'E_NOT_MERGED', message: /1 commit/ });
+  assert.ok(fs.existsSync(tree.dir), 'a refusal changes nothing');
+  await discard(tree);
+  assert.ok(!fs.existsSync(tree.dir) && !fs.existsSync(tree.gitdir));
+  assert.deepEqual(branches(), ['main', `soma/${id}`]);
+
+  const second = await setup();
+  const merged = await prepare(second.where);
+  await commit(merged.dir, 'work');
+  second.repo.git('merge', '--quiet', `soma/${second.id}`);
+  await discard(merged, { alsoBranch: true });
+  assert.equal(second.repo.git('branch', '--format=%(refname:short)').trim(), 'main');
 });
 
 // --------------------------------------------------------------------------------------------------------------- setup
 
-const setupIn = (tree, id, command, extra = {}) => runSetup({ dir: tree.dir, command, log: paths(world.home).log(id), timeoutMs: 10_000, env: world.env, ...extra });
+const setupIn = (tree, id, command, extra = {}) => runSetup({ tree, command, log: paths(world.home).log(id), timeoutMs: 10_000, env: world.env, ...extra });
 
 test('setup runs in the worktree, may leave ignored files, and its output is kept', async () => {
   const { id, where } = await setup({ files: { '.gitignore': 'node_modules/\n' } });
@@ -126,12 +245,12 @@ test('setup that fails, leaves changes or never ends is told apart', async () =>
 
 // --------------------------------------------------------------------------------------------------------------- facts
 
-const facts = (repo, tree) => branchFacts({ repo: repo.dir, dir: tree.dir, branch: tree.branch, base_sha: tree.base_sha });
+const facts = (repo, tree) => branchFacts(tree, SANDBOX);
 
 test('facts about a finished branch: how far ahead, signed, clean, no trailers', async () => {
   const { repo, where } = await setup({ sign: true });
   const tree = await prepare(where);
-  assert.deepEqual(await facts(repo, tree), { head: repo.head, ahead: 0, dirty: [], signed: true, trailers: [], on_branch: true });
+  assert.deepEqual(await facts(repo, tree), { head: repo.head, ahead: 0, dirty: [], signed: true, trailers: [], on_branch: true, plain: true });
   await commit(tree.dir, 'feat: one');
   await commit(tree.dir, 'feat: two');
   const seen = await facts(repo, tree);

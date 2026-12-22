@@ -15,7 +15,7 @@ import { plain, run } from '../lib/codex.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { composeDigest, writeDigest } from '../lib/digest.mjs';
 import { allEvents, appendEvent, clampPayload } from '../lib/events.mjs';
-import { readFleet } from '../lib/fleet.mjs';
+import { getRow, readFleet, updateFleet } from '../lib/fleet.mjs';
 import { isAlive, pidStart, readJson, sameStart, withLock, writeJsonAtomic } from '../lib/fsutil.mjs';
 import { isStale, readLease } from '../lib/lease.mjs';
 import { runOrch } from '../lib/orch-runner.mjs';
@@ -24,6 +24,7 @@ import { runLead } from '../lib/runner.mjs';
 import { createTmux, serviceEnv } from '../lib/tmux.mjs';
 import { runGate } from '../lib/verify.mjs';
 import { defaultDeps, loop, tick } from '../lib/watchdog.mjs';
+import { discard, readTree } from '../lib/worktree.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const TESTED_CODEX = '0.174.';
@@ -61,6 +62,7 @@ Act
   kill ID ["<reason>"]           stop a lead; its worktree and branch stay
   resume ID ["<note>"]           continue a failed, killed or parked lead
   budget ID [--tokens N] [--requests N] [--active-minutes N]     new caps, not increases
+  clean ID [--branch] [--force]  remove the worktree of a finished task; --branch also its merged branch
   queue [status|pause|resume] ["<reason>"]
 
 Exit codes: 0 done, 1 wrong usage, 2 this machine or its settings are not ready, 3 refused in the present state.`;
@@ -388,7 +390,7 @@ function whatAbout(lead, record) {
   if (question) return `asks: ${oneLine(question.text)}`;
   if (status === 'done') return `${branch}, ${gate?.verify?.status === 'none' ? 'not verified' : `checks ${gate?.verify?.status ?? 'unknown'}${gate?.verify?.source === 'lead' ? ' (lead-proposed)' : ''}`}`;
   if (status === 'completing') return 'being checked';
-  if (status === 'running') return lives(record) ? `${record.phase}, last output ${ago(record.last_event_at ?? record.beat)}` : 'its runner is gone';
+  if (status === 'running') return lives(record) ? `${record.phase}, last output ${ago(record.last_event_at ?? record.beat)}${record.remark ? `; ${record.remark}` : ''}` : 'its runner is gone';
   return reason ? oneLine(reason) : '';
 }
 
@@ -505,6 +507,21 @@ async function kill(args) {
   return 0;
 }
 
+async function clean(args) {
+  const { ID: id, branch: alsoBranch, force } = read(args, ['ID'], { branch: FLAG, force: FLAG });
+  const p = paths(homeOf());
+  const row = getRow(readFleet(p.home), id);
+  if (!row) throw new SomaError('E_UNKNOWN_LEAD', `there is no task "${id}"`);
+  if (!['done', 'failed', 'killed'].includes(row.status)) throw new SomaError('E_BAD_STATE', `${id} is ${row.status}. Only a task that is done, failed or killed can be cleaned up`);
+  if (!row.worktree) throw new SomaError('E_BAD_STATE', `${id} has no worktree`);
+  await withLock(p.lead(id).runnerLock, async () => {
+    await discard(readTree(p.home, id), { alsoBranch, force });
+    updateFleet(p.home, (fleet) => { Object.assign(getRow(fleet, id), { worktree: null, ...(alsoBranch && { branch: null, base_sha: null }) }); });
+  }, { timeoutMs: 2000 });
+  say(`removed the worktree of ${id}. ${alsoBranch ? `Its branch ${row.branch} is gone too` : `Its branch ${row.branch} stays`}`);
+  return 0;
+}
+
 function budget(args) {
   const { ID: lead, ...given } = read(args, ['ID'], { tokens: TEXT, requests: TEXT, 'active-minutes': TEXT });
   const caps = Object.fromEntries(Object.entries(given).map(([name, value]) => [name.replace('-', '_'), wholeNumber(value, name)]));
@@ -562,7 +579,7 @@ async function orchRunner(args) {
 }
 
 const COMMANDS = {
-  init, doctor, up, down, orch, tell, enqueue, status, events, digest, peek, attach, kill, budget, queue, runner, gate, watchdog,
+  init, doctor, up, down, orch, tell, enqueue, status, events, digest, peek, attach, kill, clean, budget, queue, runner, gate, watchdog,
   'orch-runner': orchRunner,
   answer: act('answer', ['answer'], (lead, { status: now }) => `answered. ${lead} is ${now}`),
   send: act('send', ['message'], (lead, { status: now }) => `sent. ${lead} is ${now}`),

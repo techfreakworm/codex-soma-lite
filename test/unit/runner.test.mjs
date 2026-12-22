@@ -361,13 +361,32 @@ test('a setup that failed starts over in a clean tree', async () => {
   assert.equal(await lead.start(), 'completing');
 });
 
-test('a setup command that is added later leaves the work of the lead alone', async () => {
+test('a setup command that is added later is not run: the scripts it calls may be the lead\'s by now', async () => {
   const lead = play([[{ run: 'echo mine > work.txt' }, { file: { type: 'ERROR', payload: { message: 'no node_modules' } } }], [DONE]]);
   assert.equal(await lead.start(), 'failed');
   resumeWith(lead, { setup: 'echo ran > ../../../late-setup' });
   assert.equal(await lead.start(), 'completing');
-  assert.equal(fs.readFileSync(path.join(world.home, 'late-setup'), 'utf8'), 'ran\n', 'it is what the lead was waiting for');
+  assert.ok(!fs.existsSync(path.join(world.home, 'late-setup')));
   assert.equal(fs.readFileSync(path.join(lead.row().worktree, 'work.txt'), 'utf8'), 'mine\n');
+  assert.match(lead.printed.join('\n'), /setup.*added after this lead had started/);
+  assert.match(JSON.parse(fs.readFileSync(lead.files.runner, 'utf8')).remark, /setup.*was not run/);
+});
+
+test('whatever a turn did to the git folder, the next one does not find it', async () => {
+  const lead = play([[{ run: 'echo /nowhere > "$(git rev-parse --absolute-git-dir)/commondir"' }], [{ run: 'git rev-parse HEAD' }, DONE]]);
+  assert.equal(await lead.start(), 'completing');
+  assert.equal(lead.calls(), 2);
+  assert.match(lead.printed.join('\n'), /put back in the git folder: commondir/);
+  const roots = lead.call(1).argv.find((arg) => arg.startsWith('sandbox_workspace_write.writable_roots='));
+  assert.ok(roots.includes(path.join(fs.realpathSync(lead.repo.dir), '.git/objects')) && !roots.includes('nowhere'), 'the sandbox is built from the record');
+});
+
+test('a lead whose worktree was cleaned away does not start over by surprise', async () => {
+  const lead = play([[DONE]]);
+  updateFleet(world.home, (fleet) => { getRow(fleet, lead.id).thread_id = '019a0000-000a-7000-8000-000000000001'; });
+  assert.equal(await lead.start(), 'failed');
+  assert.match(lead.fleetEvents()[0][1].message, /cleaned/);
+  assert.equal(lead.calls(), 0);
 });
 
 test('a new runner ends what a dead one left behind and continues the thread', async () => {

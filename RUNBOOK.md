@@ -77,6 +77,7 @@ the lead gets one more round with the exact reasons. If you do want such lines i
 | `failed`, setup: branch-exists | `soma/<id>` is already in your repository | Delete or rename that branch and `resume`, or queue the task under a new id |
 | `failed`, setup: base-missing | The base branch doesn't exist locally | Create it, then `resume` |
 | `failed`, setup: exit, timeout or dirty-tree | Your `setup` command failed, took too long or changed files that git tracks. Its output is in `logs/<id>.setup.log` | Fix the command in the settings, then `resume`. `npm ci` keeps the tree clean, `npm install` may not |
+| `running`, the setup command … was not run | You added `setup` to a repository while this lead was already working. It runs outside the sandbox, so it is only run before a lead starts | If the lead needs it: `kill` it and queue the task under a new id |
 | `failed`, auth: … | Codex is logged out. The queue is paused as well | `codex login`, `codex-soma queue resume`, `codex-soma resume ID` |
 | `failed`, transient: … | OpenAI was in trouble for more than ten minutes | `resume` it later |
 | `failed`, given up | Its runner died four times in a row | `codex-soma peek ID` and `leads/<id>/stderr.log` show why. Then `resume` |
@@ -99,14 +100,18 @@ git -C /Users/me/app log main..soma/export-csv
 git -C /Users/me/app diff main...soma/export-csv
 ```
 
-Merge it however you like. Then clean up:
+Always look at it from your own checkout, as above. Don't run git, an editor or anything else inside a lead's worktree
+while the lead may still work there: those are the lead's files, and your programs aren't in its sandbox.
+
+Merge the branch however you like. Then clean up:
 
 ```sh
-git -C /Users/me/app worktree remove ~/.codex-soma/worktrees/app/export-csv     # --force if a check left files behind
-git -C /Users/me/app branch -d soma/export-csv
+codex-soma clean export-csv --branch
 ```
 
-Keep the worktree of a task that you may still want to `resume`.
+This removes the worktree and the branch. If the branch has commits that aren't in the base branch, it refuses and
+changes nothing; `--force` deletes it anyway. Without `--branch` the branch stays. Please don't use `git worktree remove`
+for this, because it runs git inside the worktree. A failed or killed task can't be resumed after `clean`.
 
 ## Stopping, sleeping, rebooting
 
@@ -194,5 +199,5 @@ login, no quota.
 
 Two fleets on one machine need two folders and two tmux sockets: set `CODEX_SOMA_HOME` and `CODEX_SOMA_TMUX_SOCKET`.
 
-To remove everything: `codex-soma down --all`, remove the worktrees as shown above, `codex mcp remove codex_soma` if you
+To remove everything: `codex-soma down --all`, `codex-soma clean ID` for every task, `codex mcp remove codex_soma` if you
 registered it, and delete `~/.codex-soma`.

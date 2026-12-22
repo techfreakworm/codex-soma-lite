@@ -151,7 +151,8 @@ test('raising a budget is described as a new cap, never as an increase', () => {
 test('lead.md describes the sandbox as the runner sets it up', () => {
   const sandbox = flat(section(lead, 'The sandbox'));
   assert.match(sandbox, /You can write in `\$TMPDIR` and your worktree, except its `\.codex\/` and `\.agents\/`/);
-  assert.match(sandbox, /All else is read-only, even `\/tmp`, and part of it can't be read either: keys and logins, and in some repositories all but your own files and tools\./, 'true for an open home and for a closed one');
+  assert.match(sandbox, /All else is read-only, even `\/tmp`\. Keys and logins can't be read, and in some repositories only your own files and tools can\./, 'true for an open home and for a closed one');
+  assert.match(sandbox, /Give `mktemp` a path in `\$TMPDIR`/, 'it goes to a folder of macOS by itself, which a closed lead can\'t open');
   for (const command of ['git stash', 'git rebase', 'git commit <file>']) assert.ok(sandbox.includes(`\`${command}\``), command);
   assert.match(sandbox, /To redo older commits, `git reset --soft \{\{BASE_SHA\}\}` and commit again/, 'a lead can\'t rebase, but a trailer has to go');
 });

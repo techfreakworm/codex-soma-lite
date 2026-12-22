@@ -52,6 +52,18 @@ export function start(bin, argv, { cwd, env, stdio = ['ignore', 'pipe', 'pipe'],
   return run;
 }
 
+/** For commands whose success is the question: the answer is `yes` or `no`. */
+export const works = (command) => `( ${command}\n) >/dev/null 2>&1 && echo yes || echo no`;
+/** Opens a file without reading from it. */
+export const opens = (file) => works(`exec 3< "${file}"`);
+
+/** Those of `commands` that work outside every sandbox. What works here and not for a lead was stopped by its sandbox. */
+export async function outside(commands, { cwd, env }) {
+  const names = Object.keys(commands);
+  const runs = await Promise.all(names.map((name) => start('/bin/sh', ['-c', commands[name]], { cwd, env }).ended));
+  return names.filter((_, i) => runs[i].stdout.trim() === 'yes');
+}
+
 export const threadOf = (run) => run.events.find((event) => event.type === 'thread.started')?.thread_id;
 
 /** Puts flags in front of the `--` that starts the prompt. */

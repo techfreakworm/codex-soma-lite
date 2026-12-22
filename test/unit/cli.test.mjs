@@ -103,6 +103,9 @@ test('status shows the fleet at a glance, and all of it as JSON', async (t) => {
   s.set('a', { status: 'parked', reason: 'budget' });
   assert.match(await s.ok('status'), /\na +parked .*out of budget: codex-soma budget a --tokens N/);
   assert.equal(JSON.parse(await s.ok('status', '--json')).leads[0].id, 'a');
+  s.set('a', { status: 'done', branch: 'soma/a', gate_result: { round: 1, pass: true, reasons: [], verify: { status: 'pass', source: 'task' }, facts: { head: 'h', ahead: 1, signed: false, wants_signature: true, sign_error: 'the key wants a password' } } });
+  assert.match(await s.ok('status'), /\na +done .*NOT SIGNED: the key wants a password/);
+  s.set('a', { status: 'waiting' });
   const many = Array.from({ length: 14 }, (_, i) => ({ id: `old-${i}`, title: 'x', repo: 'app', brief: 'x' }));
   await s.ok('enqueue', '--file', s.file('many.json', JSON.stringify(many)));
   for (const { id } of many) s.set(id, { status: 'done' });
@@ -227,8 +230,11 @@ test('doctor finds what would strand a lead', async (t) => {
   assert.match((await s.cli('doctor')).out, /note +AGENTS\.md[\s\S]*note +rules/);
   writeJsonAtomic(s.p.config, { deny_read: false, repos: { app: { path: s.repo.dir } } });
   assert.match((await s.cli('doctor')).out, /warn +keys .*everything that you can/);
-  writeJsonAtomic(s.p.config, { repos: { app: { path: s.repo.dir, internet: true, hosts: ['a.org'], web_search: true } } });
-  assert.match((await s.cli('doctor')).out, /ok +repo app .*internet on, but only for a\.org.*web search on/);
+  writeJsonAtomic(s.p.config, { repos: { app: { path: s.repo.dir, web_search: true } } });
+  assert.match((await s.cli('doctor')).out, /ok +repo app .*web search on/);
+  writeJsonAtomic(s.p.config, { repos: { app: { path: s.repo.dir, internet: true, hosts: ['a.org'] } } });
+  const online = await s.cli('doctor');
+  assert.deepEqual([online.code, /FAIL +settings .*internet can't be on.*not available yet/.test(online.out)], [2, true], online.out);
   writeJsonAtomic(s.p.config, { repos: { app: { path: s.repo.dir, base_branch: 'develop' }, gone: { path: '/nonexistent' } } });
   const bad = await s.cli('doctor');
   assert.equal(bad.code, 2);

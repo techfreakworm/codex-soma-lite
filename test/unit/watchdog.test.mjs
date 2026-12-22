@@ -201,6 +201,22 @@ test('a finished task is checked by a worker, and only then done', async (t) => 
   ]);
 });
 
+test('a task whose commits could not be signed is done, and nobody can miss that they are not', async (t) => {
+  const s = completing(t);
+  s.verdict({ facts: { ...VERDICT.facts, signed: false, wants_signature: true, sign_error: 'the key wants a password' } });
+  await s.tick();
+  assert.equal(s.row('a').status, 'done');
+  assert.deepEqual(s.events().find(([type]) => type === 'WRITEBACK_OK')[2].sign_error, 'the key wants a password');
+  await s.tick(MIN);
+  const about = (scene_) => scene_.toasts.find(({ title }) => / done$/.test(title)).body;
+  assert.match(about(s), /a: soma\/a, 2 commits, checks pass, NOT SIGNED: the key wants a password/);
+  const plain = completing(t);
+  plain.verdict({ facts: { ...VERDICT.facts, signed: false, wants_signature: false } });
+  await plain.tick();
+  await plain.tick(MIN);
+  assert.doesNotMatch(about(plain), /SIGNED/, 'whoever never signs need not be told');
+});
+
 test('an order that came while the checks ran is carried out, not filed away', async (t) => {
   const s = completing(t);
   post(s.home, 'a', { kind: 'budget', text: 'nearly spent' });

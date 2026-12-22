@@ -13,7 +13,7 @@ import { parseBacklog } from '../lib/backlog.mjs';
 import { createControls } from '../lib/bus.mjs';
 import { plain, run } from '../lib/codex.mjs';
 import { describeNetwork, loadConfig } from '../lib/config.mjs';
-import { composeDigest, writeDigest } from '../lib/digest.mjs';
+import { composeDigest, notSigned, writeDigest } from '../lib/digest.mjs';
 import { allEvents, appendEvent, clampPayload } from '../lib/events.mjs';
 import { getRow, readFleet, updateFleet } from '../lib/fleet.mjs';
 import { isAlive, pidStart, readJson, sameStart, withLock, writeJsonAtomic } from '../lib/fsutil.mjs';
@@ -418,11 +418,11 @@ const PARKED = {
   'usage-limit': () => 'goes on by itself when the usage limit resets',
 };
 
-function whatAbout(lead, record) {
+function whatAbout(lead, record, row) {
   const { id, status, question, gate, reason, branch } = lead;
   if (status === 'parked' && Object.hasOwn(PARKED, reason)) return PARKED[reason](id);
   if (question) return `asks: ${oneLine(question.text)}`;
-  if (status === 'done') return `${branch}, ${gate?.verify?.status === 'none' ? 'not verified' : `checks ${gate?.verify?.status ?? 'unknown'}${gate?.verify?.source === 'lead' ? ' (lead-proposed)' : ''}`}`;
+  if (status === 'done') return [`${branch}, ${gate?.verify?.status === 'none' ? 'not verified' : `checks ${gate?.verify?.status ?? 'unknown'}${gate?.verify?.source === 'lead' ? ' (lead-proposed)' : ''}`}`, notSigned(row.gate_result?.facts)].filter(Boolean).join(', ');
   if (status === 'completing') return 'being checked';
   if (status === 'running') return lives(record) ? `${record.phase}, last output ${ago(record.last_event_at ?? record.beat)}${record.remark ? `; ${record.remark}` : ''}` : 'its runner is gone';
   return reason ? oneLine(reason) : '';
@@ -436,6 +436,7 @@ function status(args) {
     return 0;
   }
   const p = paths(homeOf());
+  const fleet = readFleet(p.home);
   const dog = recordOf(p.watchdog);
   const rows = [
     ['state root', p.home],
@@ -451,7 +452,7 @@ function status(args) {
     return 0;
   }
   const over = now.leads.filter((lead) => FINISHED.includes(lead.status)); // the latest first
-  const table = now.leads.filter((lead) => !over.slice(FINISHED_SHOWN).includes(lead)).map((lead) => [lead.id, lead.status, lead.harness ?? '-', `${lead.budget.pct} %`, clip(whatAbout(lead, recordOf(p.lead(lead.id).runner)), 100)]);
+  const table = now.leads.filter((lead) => !over.slice(FINISHED_SHOWN).includes(lead)).map((lead) => [lead.id, lead.status, lead.harness ?? '-', `${lead.budget.pct} %`, clip(whatAbout(lead, recordOf(p.lead(lead.id).runner), getRow(fleet, lead.id)), 160)]);
   table.unshift(['ID', 'STATUS', 'HARNESS', 'BUDGET', '']);
   const widths = [0, 1, 2, 3].map((i) => Math.max(...table.map((row) => row[i].length)));
   say();

@@ -346,6 +346,17 @@ test('without a key that works, the branch stays as it is', async () => {
   assert.equal((await facts(repo, tree)).head, head);
 });
 
+test('signing never follows a branch that has become a link', async () => {
+  const { repo, id, where } = await setup({ sign: true });
+  const tree = await prepare(where);
+  await unsigned(tree, 'a', 'feat: a');
+  const { head } = await facts(repo, tree);
+  repo.git('update-ref', 'refs/heads/other', head);
+  fs.writeFileSync(path.join(tree.common, `refs/heads/soma/${id}`), 'ref: refs/heads/other\n');
+  await assert.rejects(signCommits(tree, head), { code: 'E_SIGN', message: /link/ });
+  assert.equal(repo.git('rev-parse', 'other'), head, 'the other branch has not moved');
+});
+
 test('a branch that moved while we signed is not overwritten', async () => {
   const { repo, where } = await setup({ sign: true });
   const tree = await prepare(where);

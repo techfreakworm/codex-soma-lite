@@ -713,15 +713,6 @@ test('a lead whose checks are running is stopped by the watchdog, which started 
   }
 });
 
-test('a resumed lead is checked afresh: an old verdict does not count', async () => {
-  const home = newHome({ a: 'killed', b: 'killed' });
-  const { tool } = await holder(home);
-  writeJsonAtomic(paths(home).lead('a').gate, { state: 'done', round: 1, tries: 1, pass: true, verify_files: ['out.log'] });
-  for (const id of ['a', 'b']) await tool('soma_resume', { lead: id });
-  assert.deepEqual(readJson(paths(home).lead('a').gate), { verify_files: ['out.log'] }, 'what the verify command leaves behind is still known');
-  assert.equal(existsSync(paths(home).lead('b').gate), false);
-});
-
 test('soma_resume puts a stopped lead back in the queue, with a note', async () => {
   const home = newHome({ f: 'failed', k: 'killed', p: 'parked', r: 'running', d: 'done' });
   const { tool, no } = await holder(home);

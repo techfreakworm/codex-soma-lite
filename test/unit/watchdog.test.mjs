@@ -200,6 +200,14 @@ test('a finished task is checked by a worker, and only then done', async (t) => 
   ]);
 });
 
+test('a lead that was killed a moment ago is not announced as done', async (t) => {
+  const s = completing(t);
+  s.verdict();
+  s.deps.tmux.list = async () => { s.set('a', 'killed'); return []; }; // after this tick has read the fleet
+  await s.tick();
+  assert.deepEqual([s.row('a').status, s.types()], ['killed', ['FLEET_DRAINED']]);
+});
+
 test('the first failure gives one fix round, the second ends the task', async (t) => {
   const s = completing(t);
   await s.tick();

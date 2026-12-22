@@ -303,6 +303,43 @@ test('a finished worktree is removed, and its branch only when asked and merged'
   assert.equal(second.repo.git('branch', '--format=%(refname:short)').trim(), 'main');
 });
 
+test('what somebody removed by hand is no obstacle to cleaning up the rest', async () => {
+  for (const byHand of [
+    ({ repo, tree }) => repo.git('worktree', 'remove', '--force', tree.dir),
+    ({ tree }) => fs.rmSync(tree.dir, { recursive: true }),
+    ({ repo, tree }) => { fs.rmSync(tree.dir, { recursive: true }); repo.git('worktree', 'prune'); repo.git('branch', '-D', tree.branch); },
+    ({ tree }) => fs.rmSync(path.dirname(tree.dir), { recursive: true }),
+  ]) {
+    const { repo, where } = await setup();
+    const tree = await prepare(where);
+    byHand({ repo, tree });
+    assert.throws(() => restoreGitFolder(tree), { code: 'E_TREE', message: /is gone/ }, `${byHand}`);
+    await discard(tree, { alsoBranch: true });
+    assert.deepEqual([repo.git('for-each-ref', '--format=%(refname:short)', 'refs/heads'), fs.existsSync(tree.dir), fs.existsSync(tree.gitdir)], ['main', false, false], `${byHand}`);
+  }
+  // Its name in the git folder is free again, and may belong to somebody else by now.
+  const { repo, id, where } = await setup();
+  const tree = await prepare(where);
+  repo.git('worktree', 'remove', '--force', tree.dir);
+  const theirs = path.join(world.dir, `theirs-${id}`, id);
+  repo.git('worktree', 'add', '--quiet', '-b', 'theirs', theirs);
+  assert.ok(fs.existsSync(tree.gitdir), 'the same name, or this test tests nothing');
+  assert.throws(() => restoreGitFolder(tree), { code: 'E_TREE' });
+  await discard(tree, { alsoBranch: true });
+  assert.equal((await inTree(theirs, 'status', '--porcelain')).code, 0);
+});
+
+test('a branch whose base is gone is only deleted when somebody insists', async () => {
+  const { repo, id, where } = await setup();
+  repo.git('branch', 'topic');
+  const tree = await prepare({ ...where, base: 'topic' });
+  repo.git('branch', '-D', 'topic');
+  await assert.rejects(discard(tree, { alsoBranch: true }), { code: 'E_NOT_MERGED', message: /topic/ });
+  assert.ok(fs.existsSync(tree.dir));
+  await discard(tree, { alsoBranch: true, force: true });
+  assert.equal(repo.git('for-each-ref', 'refs/heads/soma'), '', id);
+});
+
 // --------------------------------------------------------------------------------------------------------------- setup
 
 const setupIn = (tree, id, command, extra = {}) => runSetup({ tree, command, log: paths(world.home).log(id), timeoutMs: 10_000, env: world.env, ...extra });

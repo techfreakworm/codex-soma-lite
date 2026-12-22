@@ -83,6 +83,7 @@ task is done all the same, and the digest, `status` and the notification say "NO
 | `failed`, setup: base-missing | The base branch doesn't exist locally | Create it, then `resume` |
 | `failed`, setup: exit, timeout or dirty-tree | Your `setup` command failed, took too long or changed files that git tracks. Its output is in `logs/<id>.setup.log` | Fix the command in the settings, then `resume`. `npm ci` keeps the tree clean, `npm install` may not |
 | `running`, the setup command … was not run | You added `setup` to a repository while this lead was already working. It runs outside the sandbox, so it is only run before a lead starts | If the lead needs it: `kill` it and queue the task under a new id |
+| `failed`, setup: worktree | Git could not make the worktree, or somebody has removed it by hand. `codex-soma events` says which | Remove the cause and `resume`. If the worktree is gone, queue the rest as a new task with `"base_branch": "soma/<id>"` |
 | `failed`, setup: sandbox | This Codex would let the lead read files that `deny_read` closes, or its sandbox doesn't start | `codex-soma doctor` tries the same and names the files. Usually Codex was updated: see *Updating Codex* |
 | `failed`, auth: … | Codex is logged out. The queue is paused as well | `codex login`, `codex-soma queue resume`, `codex-soma resume ID` |
 | `failed`, transient: … | OpenAI was in trouble for more than ten minutes | `resume` it later |

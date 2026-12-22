@@ -192,7 +192,7 @@ test('a gate that cannot run says why instead of vanishing', async () => {
   fs.rmSync(task.tree.dir, { recursive: true });
   await runGate({ home: world.home, id: task.id });
   assert.equal(task.gate().state, 'error');
-  assert.match(task.gate().message, /git/);
+  assert.match(task.gate().message, /worktree .* is gone/);
 });
 
 test('a row that is no longer completing has nothing to check', async () => {

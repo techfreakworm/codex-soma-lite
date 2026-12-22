@@ -72,11 +72,16 @@ codex-soma status
 
 Its shell commands run in Codex's own sandbox:
 
-- It can write to its worktree, its branch and a private temp folder.
-- It has no network, and it can't change other branches, `~/.codex`, your git settings or the fleet's own state.
-- It **can read** every file that you can read, and what it reads goes to the model provider. Don't run it on a machine
-  where that is a problem.
-- Your `setup` command runs outside the sandbox, before the lead starts. Only you can set it.
+- It can write to its worktree, its own branch and a private temp folder. It can't touch other branches, your git
+  settings or the fleet's own state.
+- It can't read your keys and logins: `~/.ssh`, `~/.aws`, `~/.config`, `~/.codex`, keychains, browser data, the `.env`
+  files of other projects and more. You can add to that list. Before a lead starts, the runner tries whether these files
+  really can't be opened.
+- It **can read** your other files, and what it reads goes to the model provider.
+- It has no network. You can switch the internet on for a repository, for all hosts or only for those you name. Programs
+  on your own machine stay out of reach.
+- It can't push. Its commits are signed with your key only after your checks have passed.
+- Your `setup` command runs outside the sandbox, before the lead's first turn. Only you can set it.
 
 [docs/plan.md](docs/plan.md) §7 has the full list, with the evidence for each point.
 

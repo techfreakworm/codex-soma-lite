@@ -43,7 +43,7 @@ you about the rest. Give it more instructions at any time: `codex-soma tell "Pre
 |---|---|
 | id | lower-case letters, digits and `-`, starting with a letter. It names the branch. A second attempt needs a new id |
 | brief | everything the lead has to know. It gets this text and the repository, not your backlog or your notes |
-| `verify:` | one command that fails while the task isn't done. It runs without network, in a checkout where only your `setup` command has run. Without it the lead proposes one, and the digest says so |
+| `verify:` | one command that fails while the task isn't done. It runs without network, even if the repository has internet on, in a checkout where only your `setup` command has run. Without it the lead proposes one, and the digest says so |
 
 Finished items (`- [x]`) are skipped. A JSON file can say more. This task builds on the branch of another one:
 
@@ -62,6 +62,10 @@ clean, no commit message has a co-author or "Generated with" line, and the verif
 the lead gets one more round with the exact reasons. If you do want such lines in commit messages, set
 `"forbid_trailers": false`.
 
+If your git signs commits (`commit.gpgsign`), the commits of a lead are signed after these checks, with your key and
+nothing else changed. A lead can't read that key. If signing fails, for example because the key asks for a password, the
+task is done all the same, and the digest says "not signed" and why.
+
 ## When something needs you
 
 `codex-soma status` shows one line per task.
@@ -78,6 +82,7 @@ the lead gets one more round with the exact reasons. If you do want such lines i
 | `failed`, setup: base-missing | The base branch doesn't exist locally | Create it, then `resume` |
 | `failed`, setup: exit, timeout or dirty-tree | Your `setup` command failed, took too long or changed files that git tracks. Its output is in `logs/<id>.setup.log` | Fix the command in the settings, then `resume`. `npm ci` keeps the tree clean, `npm install` may not |
 | `running`, the setup command … was not run | You added `setup` to a repository while this lead was already working. It runs outside the sandbox, so it is only run before a lead starts | If the lead needs it: `kill` it and queue the task under a new id |
+| `failed`, setup: sandbox | This Codex would let the lead read files that `deny_read` closes, or its sandbox doesn't start | `codex-soma doctor` tries the same and names the files. Usually Codex was updated: see *Updating Codex* |
 | `failed`, auth: … | Codex is logged out. The queue is paused as well | `codex login`, `codex-soma queue resume`, `codex-soma resume ID` |
 | `failed`, transient: … | OpenAI was in trouble for more than ten minutes | `resume` it later |
 | `failed`, given up | Its runner died four times in a row | `codex-soma peek ID` and `leads/<id>/stderr.log` show why. Then `resume` |
@@ -175,6 +180,33 @@ These numbers are guesses until there is experience with real runs. Change them 
 their defaults, are in [docs/plan.md](docs/plan.md) §3.
 
 No new lead starts while 95 % of the account's five-hour or weekly limit is used.
+
+### Internet
+
+Leads have no network. If a repository needs it, switch it on there, best only for the hosts it needs:
+
+```json
+"app": { "path": "/Users/me/app", "internet": true, "hosts": ["registry.npmjs.org", "*.python.org"] }
+```
+
+Without `hosts`, every public host will do. Programs on your own machine and in your local network stay out of reach
+either way. `"web_search": true` is a switch of its own. A `setup` command is often enough: it runs outside the sandbox
+and has your network.
+
+A page or a package can contain instructions for the model. That is why keys and logins can't be read, and why
+`deny_read` can't be switched off while a repository has internet or web search on.
+
+### What leads can't read
+
+There is a built-in list: ssh, gpg and cloud keys, `~/.config` (except git's settings), `~/.npmrc`, `~/.netrc`, the logins
+of Codex and Claude, keychains, browser data, and the `.env` files of other projects. Add your own, as paths or patterns:
+
+```json
+"deny_read": ["~/work/contracts", "~/**/*.pem"]
+```
+
+`codex-soma doctor` tries whether the list holds. `"deny_read": false` switches it off, and then leads can read whatever
+you can.
 
 ## Updating Codex
 

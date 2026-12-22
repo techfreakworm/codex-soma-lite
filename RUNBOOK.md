@@ -92,7 +92,7 @@ task is done all the same, and the digest says "not signed" and why.
 Files are relative to `~/.codex-soma`. `resume` always continues the same conversation in the same worktree.
 
 To steer a lead that is working: `codex-soma send ID "…"`. It hears you with its next report or its next turn, not in the
-middle of a command. To stop it: `codex-soma kill ID "why"`. Its branch and worktree stay.
+middle of a command. If the message comes while its finished work is being checked, it goes back to work. To stop it: `codex-soma kill ID "why"`. Its branch and worktree stay.
 
 A text that starts with a dash needs `--` before it: `codex-soma answer ID -- "-1 is fine"`.
 
@@ -124,7 +124,7 @@ for this, because it runs git inside the worktree. A failed or killed task can't
 |---|---|
 | `down`, later `up` | The watchdog catches up on whatever the leads did meanwhile |
 | `down --all`, later `up` | Every lead continues its conversation. Start the orchestrator again with `codex-soma orch` |
-| reboot or crash | The same as `down --all`. Nothing starts by itself: run `up`, and `orch` if you use it |
+| reboot or crash | Nothing starts by itself: run `up`. Every lead continues, and so does the headless orchestrator if it was running |
 | the Mac sleeps | Everything pauses and goes on when it wakes. The time isn't counted against any budget. For a long run keep it awake: `caffeinate -i` in another terminal |
 
 ## The orchestrator

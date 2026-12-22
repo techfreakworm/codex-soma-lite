@@ -164,7 +164,7 @@ flowchart TB
 | `leads/<id>/BUDGET_TRIPPED` | runner; watchdog as a backup (created with O_EXCL, and the creator writes the event) | runner, watchdog |
 | `leads/<id>/STOP` (`{by, reason, at}`) | CLI, orch bus | runner; the watchdog when no runner is left |
 | `leads/<id>/gate.json` | watchdog (starting), gate worker (running, done, error) | watchdog |
-| `orch/` | orch-runner: the same files as a lead, for the headless orchestrator | bus, CLI |
+| `orch/` | orch-runner: the same files as a lead, for the headless orchestrator. `runner.json` also has `owed`: news that a turn was given and did not get to the end of | bus, CLI |
 | `leads/<id>/tmp/` | the lead (its `TMPDIR`) | — |
 | `worktrees/<repo>/<id>/` | git, setup, the lead | everyone |
 | `logs/<name>.log`, `logs/<id>.setup.log`, `digests/` | tmux pipe, runner, watchdog | operator |
@@ -254,6 +254,7 @@ Slots are held by `running`, `waiting` and `completing`. A runner process exists
 | `running` | `completing` | runner | COMPLETED filed and the turn ended |
 | `completing` | `done` | watchdog | the gate passed |
 | `completing` | `running` | watchdog | first gate failure: reasons go to the mailbox, the runner is relaunched. Not a revival |
+| `completing` | `running` | watchdog | the gate passed, but a message came while the checks ran: the lead reads it and files COMPLETED again |
 | `completing` | `failed` | watchdog | second gate failure |
 | `running` | `failed` | runner | setup failed, ERROR filed, or a failure class that ends the task |
 | `running`, `waiting` | `failed` | watchdog | revivals used up |
@@ -270,6 +271,7 @@ Slots are held by `running`, `waiting` and `completing`. A runner process exists
 | 2 | if the row has no worktree: check the ref format and base branch, refuse if `soma/<id>` exists, record branch and base in the row, then `git worktree add`. After a crash in the middle, that record shows that the half-made tree is ours: it is cleared and made again, unless the branch has commits | SETUP_FAILED, `failed` |
 | 3 | if the repo has `setup` and it has not succeeded here yet: `/bin/sh -c "<setup>"` in the worktree, outside the sandbox, with a timeout, output to `logs/<id>.setup.log`. While no turn has run, the tree is reset first, so that a failed setup can be tried again | SETUP_FAILED, `failed` |
 | 4 | the setup must not have changed or added files that git sees; what a lead had left uncommitted before does not count | SETUP_FAILED `dirty-tree` with the files. `npm ci` is safe; `npm install` may rewrite the lockfile |
+| 4b | COMPLETED or ERROR was filed after the row last moved, by a runner that died before it could act on it: act on it now, without a turn | |
 | 5 | thread recorded: resume with pending messages, or with "you were interrupted". Otherwise start with the task prompt | 4.6 |
 
 Steps 3 and 4 happen only before the first turn. A `setup` that the operator adds later would run scripts that the lead may have changed, outside the sandbox: it is skipped, and the log and `status` say so. After every turn, and before every check, the runner puts the files back that say where git looks. A lead can't write them; this is for the day when that turns out to be wrong.
@@ -466,12 +468,13 @@ If the lead keeps polling instead of ending its turn, the meter bounds the cost.
 
 ## 6. Watchdog
 
-One tick every `tick_ms`, single instance by lock. Every phase is fast: it reads files, asks tmux, and starts processes without waiting for them. Each phase runs per lead in its own try; a failure is one WATCHDOG_ERROR event and the tick goes on.
+One tick every `tick_ms`, single instance by lock. Every phase is fast: it reads files, asks tmux, and starts processes without waiting for them. Each phase runs per lead in its own try; a failure is one WATCHDOG_ERROR event and the tick goes on. A tick that fails as a whole, on a full disk for example, is reported in the log, and the next one comes.
 
 | # | phase | does |
 |---|---|---|
 | 1 | census | reads config, fleet, `runner.json` files and the tmux session list. If tmux cannot be read it skips phase 2 |
 | 2 | revive | `running` and `waiting` rows whose runner is gone (pid and start time) and was launched more than `launch_grace_s` ago, or ten times that while its tmux pane is alive. A runner that shows up after all was not dead: its attempt is given back |
+| 2b | orchestrator | a headless lease whose process is gone: start the orchestrator again, after 15, 60, 300 and 900 s. One that ended in good order has given its lease back |
 | 3 | budget | backup for the runner: caps reached and no BUDGET_TRIPPED yet → create it |
 | 4 | gate | `completing` rows: start a gate worker, or act on its result (4.5) |
 | 5 | unpark | see below |

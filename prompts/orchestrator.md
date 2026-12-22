@@ -54,8 +54,8 @@ take instead, and why. If the lead is already well into the work, interrupt only
 
 ## Answering a question
 
-Use `soma_answer`, not `soma_send`: a waiting lead is released by an answer. Give a decision and a one-sentence reason,
-so the lead can settle the next similar choice itself. Take its recommendation unless you know something it doesn't.
+Use `soma_answer` with the `question_id`, not `soma_send`: only an answer frees a waiting lead. Give a decision and a
+one-sentence reason, so it can settle similar ones itself. Take its recommendation unless you know something it doesn't.
 
 Some decisions are the operator's: money, credentials, priorities, a product call, or a change to the scope they asked
 for. For those, say plainly in your reply which task is waiting, the question, the options, and what you recommend.

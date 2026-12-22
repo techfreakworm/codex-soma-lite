@@ -174,6 +174,10 @@ test('nobody tells a lead that its commits are signed as it makes them', () => {
   assert.doesNotMatch(lead, /signed for you|signing is automatic|Turn off commit signing/i);
 });
 
+test('the orchestrator says which question it answers, although the tool does not insist', () => {
+  assert.match(flat(section(orch, 'Answering a question')), /`soma_answer` with the `question_id`/, 'by now another question could be open');
+});
+
 test('a brief does not send a lead to files that it may not be able to read', () => {
   assert.match(flat(section(orch, 'Taking in a backlog')), /files outside the repo may be closed to it, so quote what matters from them/i);
 });

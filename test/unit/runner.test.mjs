@@ -19,7 +19,7 @@ const failure = (name, extra = {}) => ({ stopped: null, retries: 0, failure: { c
 // Plan §4.4: the first matching rule wins.
 test('1. a stop beats everything, even a finished task', () => {
   const all = { flags: { stop: true, tripped: true }, events: filed('COMPLETED'), turn: failure('crash') };
-  assert.deepEqual(decide(all), { action: 'exit', status: 'killed', reason: 'stopped on request' });
+  assert.deepEqual(decide(all), { action: 'exit', status: 'killed', reason: null });
 });
 
 test('2. a lead that finishes on its last token is complete, not parked', () => {
@@ -258,10 +258,15 @@ test('a stop ends the turn and the row, and is used up', async () => {
   const lead = play([[{ sleep: 10_000 }]]);
   const ended = lead.start();
   await waitFor(() => lead.calls() === 1, { what: 'the turn to start' });
-  fs.writeFileSync(lead.files.stop, '');
+  writeJsonAtomic(lead.files.stop, { by: 'operator', reason: 'wrong task' });
   assert.equal(await ended, 'killed');
-  assert.equal(lead.row().status, 'killed');
+  assert.deepEqual([lead.row().status, lead.row().reason], ['killed', 'wrong task']);
   assert.ok(!fs.existsSync(lead.files.stop));
+  const touched = play([[{ sleep: 10_000 }]]);
+  fs.mkdirSync(touched.files.dir, { recursive: true });
+  fs.writeFileSync(touched.files.stop, ''); // by hand
+  assert.equal(await touched.start(), 'killed');
+  assert.equal(touched.row().reason, 'stopped on request');
 });
 
 test('failures: retried, parked until the reset, or final', async () => {

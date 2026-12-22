@@ -232,9 +232,9 @@ test('a task can be stopped while it is being checked', async (t) => {
   const s = completing(t);
   s.alive.set(300, 5000);
   s.verdict({ state: 'running', pid: 300, start: 5000 });
-  s.file('a', 'stop', {});
+  s.file('a', 'stop', { reason: 'wrong task' });
   await s.tick();
-  assert.equal(s.row('a').status, 'killed');
+  assert.deepEqual([s.row('a').status, s.row('a').reason], ['killed', 'wrong task']);
   assert.deepEqual(s.swept, [300]);
 });
 

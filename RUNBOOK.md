@@ -54,6 +54,9 @@ Finished items (`- [x]`) are skipped. A JSON file can say more. This task builds
 
 Queue it with `codex-soma enqueue --file tasks.json`. There are more examples in [examples/](examples/).
 
+A lead can't add single files of more than 512 MB, because git writes those straight into its packed history, which is
+locked. Files in Git LFS are fine.
+
 Tasks that touch the same code belong in one task. Leads don't see each other's branches, so you would have to merge two
 that conflict.
 
@@ -91,7 +94,8 @@ task is done all the same, and the digest, `status` and the notification say "NO
 | `failed`, thread: … | Its history is gone or damaged | Queue the rest as a new task with `"base_branch": "soma/<id>"` |
 | `failed`, bus: … or config: … | Codex couldn't start | `codex-soma doctor`, and `leads/<id>/stderr.log` |
 
-Files are relative to `~/.codex-soma`. `resume` always continues the same conversation in the same worktree.
+Files are relative to `~/.codex-soma`. `resume` always continues the same conversation in the same worktree. Its text
+also answers a question that is still open.
 
 To steer a lead that is working: `codex-soma send ID "…"`. It hears you with its next report or its next turn, not in the
 middle of a command. If the message comes while its finished work is being checked, it goes back to work. To stop it:
@@ -233,7 +237,10 @@ GitHub login for example, and with a way out it could give them away. Everything
 
 - Hosts have to be named; there is no way to allow all of them. A lead can fetch from them, but not upload. The addresses it
   asks for can still carry something out, and whoever runs the host sees them. So name only hosts that you trust.
-- Programs on your machine and in your local network stay out of reach.
+- Programs on your Mac stay out of reach, also when a listed name points at it. A listed name that points at another device
+  in your local network has not been tested, so don't rely on that.
+- This was tried on the real internet once: npm and PyPI answered, and a host that wasn't listed was refused.
+  `CODEX_SOMA_NET_TESTS=1 npm run test:contract` tries it again.
 - The home is always closed then, and `deny_read` can't be off: a page or a package can contain instructions for the model.
 - npm, pip, curl and node's own requests work. Python's `urllib` doesn't, because it is too strict for the certificate of
   the proxy in between.

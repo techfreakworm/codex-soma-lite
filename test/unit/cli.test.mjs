@@ -55,6 +55,17 @@ test('without a command it explains itself; with a wrong one it exits 1', async 
   }
 });
 
+test('a lead that was started a moment ago is starting, and one without a runner later on has lost it', async (t) => {
+  const s = scene(t);
+  s.file('tasks.json', JSON.stringify([{ id: 'a', title: 'First', repo: 'app', brief: 'Do it.' }]));
+  await s.ok('enqueue', '--file', 'tasks.json');
+  writeJsonAtomic(s.p.lead('a').runner, { pid: 999_999, start: 5, phase: 'turn', beat: 1 }); // of the runner before
+  s.set('a', { status: 'running', launched_at: Date.now() });
+  assert.match(await s.ok('status'), /a +running .* starting$/m);
+  s.set('a', { launched_at: Date.now() - 60_000 });
+  assert.match(await s.ok('status'), /a +running .* its runner is gone$/m);
+});
+
 test('init makes the state root once and never overwrites the settings', async (t) => {
   const s = scene(t);
   fs.rmSync(s.w.home, { recursive: true });

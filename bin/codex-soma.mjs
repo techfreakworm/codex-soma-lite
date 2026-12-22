@@ -12,7 +12,7 @@ import { BUS } from '../lib/agent.mjs';
 import { parseBacklog } from '../lib/backlog.mjs';
 import { createControls } from '../lib/bus.mjs';
 import { plain, run } from '../lib/codex.mjs';
-import { describeNetwork, loadConfig } from '../lib/config.mjs';
+import { DEFAULTS, describeNetwork, loadConfig } from '../lib/config.mjs';
 import { composeDigest, notSigned, writeDigest } from '../lib/digest.mjs';
 import { allEvents, appendEvent, clampPayload } from '../lib/events.mjs';
 import { getRow, readFleet, updateFleet } from '../lib/fleet.mjs';
@@ -460,7 +460,8 @@ function whatAbout(lead, record, row) {
   if (question) return `asks: ${oneLine(question.text)}`;
   if (status === 'done') return [`${branch}, ${gate?.verify?.status === 'none' ? 'not verified' : `checks ${gate?.verify?.status ?? 'unknown'}${gate?.verify?.source === 'lead' ? ' (lead-proposed)' : ''}`}`, notSigned(row.gate_result?.facts)].filter(Boolean).join(', ');
   if (status === 'completing') return 'being checked';
-  if (status === 'running') return lives(record) ? `${record.phase}, last output ${ago(record.last_event_at ?? record.beat)}${record.remark ? `; ${record.remark}` : ''}` : 'its runner is gone';
+  if (status === 'running' && !lives(record)) return Date.now() - row.launched_at < DEFAULTS.launch_grace_s * 1000 ? 'starting' : 'its runner is gone';
+  if (status === 'running') return `${record.phase}, last output ${ago(record.last_event_at ?? record.beat)}${record.remark ? `; ${record.remark}` : ''}`;
   return reason ? oneLine(reason) : '';
 }
 

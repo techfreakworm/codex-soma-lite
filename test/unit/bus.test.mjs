@@ -753,6 +753,18 @@ test('soma_resume puts a stopped lead back in the queue, with a note', async () 
   assert.match(await no('BAD_STATE', 'soma_resume', { lead: 'd' }), /new id/);
 });
 
+test('the note of a resume answers a question that is still open, or the lead would ask again', async () => {
+  const home = newHome({ a: 'killed', b: 'killed', c: 'killed' });
+  const { tool } = await holder(home);
+  for (const lead of ['a', 'b']) appendEvent(home, lead, { type: 'NEEDS_INPUT', payload: { question_id: 'q1', question: 'Which colour?' } });
+  await tool('soma_resume', { lead: 'a', note: 'Blue.' });
+  await tool('soma_resume', { lead: 'b' });
+  await tool('soma_resume', { lead: 'c', note: 'Go on.' });
+  assert.deepEqual(pending(home, 'a').map((m) => [m.kind, m.text, m.question_id]), [['answer', 'Blue.', 'q1']]);
+  assert.deepEqual(pending(home, 'b'), [], 'without one it stays open');
+  assert.deepEqual(pending(home, 'c').map((m) => [m.kind, m.text]), [['message', 'Go on.']]);
+});
+
 test('a lead whose worktree was cleaned away can neither go on nor read anything', async () => {
   const home = newHome({ a: 'failed', b: 'failed', c: 'failed' });
   const { tool, no } = await holder(home);

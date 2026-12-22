@@ -5,13 +5,15 @@ import path from 'node:path';
 import { createRepo, isAlive, waitFor, world } from '../helpers.mjs';
 import { run } from '../../lib/codex.mjs';
 import { paths } from '../../lib/paths.mjs';
-import { branchFacts, dirtyFiles, discard, prepare, readTree, recordTree, restoreGitFolder, runSetup, signCommits, writableRoots } from '../../lib/worktree.mjs';
+import { branchFacts, dirtyFiles, discard, lockedFiles, prepare, readTree, recordTree, restoreGitFolder, runSetup, signCommits, writableRoots } from '../../lib/worktree.mjs';
 
 // A stand-in for `codex sandbox … -- command`. It runs the command without a sandbox, and notes that it was asked to.
 const sandboxLog = path.join(world.dir, 'sandboxed');
+const profileLog = path.join(world.dir, 'profiles');
 fs.writeFileSync(path.join(world.bin, 'codex'), `#!${process.execPath}
 const args = process.argv.slice(2); const at = args.indexOf('--');
 require('node:fs').appendFileSync(${JSON.stringify(sandboxLog)}, args.slice(at + 1).join(' ') + '\\n');
+require('node:fs').appendFileSync(${JSON.stringify(profileLog)}, args.slice(0, at).join(' ') + '\\n');
 process.exit(require('node:child_process').spawnSync(args[at + 1], args.slice(at + 2), { stdio: 'inherit' }).status ?? 1);
 `, { mode: 0o755 });
 const SANDBOX = { tmp: path.join(world.dir, 'sandbox-tmp'), env: world.env, limits: { closed: false, denied: [], git: [], readable: [], hosts: null } };
@@ -104,15 +106,34 @@ test("the repository's hooks don't run for our git commands", async () => {
 });
 
 test('a lead may write its own ref and what a commit needs, but no file that says where git looks', () => {
-  const roots = writableRoots({ gitdir: '/m/.git/worktrees/task-1', common: '/m/.git', branch: 'soma/task-1' });
-  for (const name of ['worktrees/task-1/index', 'worktrees/task-1/index.lock', 'worktrees/task-1/HEAD.lock', 'worktrees/task-1/logs/HEAD', 'objects', 'refs/heads/soma/task-1', 'refs/heads/soma/task-1.lock', 'logs/refs/heads/soma/task-1']) {
-    assert.ok(roots.includes(`/m/.git/${name}`), name);
-  }
+  const where = { gitdir: '/m/.git/worktrees/task-1', common: '/m/.git', branch: 'soma/task-1' };
+  const roots = writableRoots(where);
+  for (const name of [
+    'worktrees/task-1/index', 'worktrees/task-1/index.lock', 'worktrees/task-1/HEAD.lock', 'worktrees/task-1/logs/HEAD', 'objects', 'refs/heads/soma/task-1', 'refs/heads/soma/task-1.lock', 'logs/refs/heads/soma/task-1',
+    ...['MERGE_HEAD', 'MERGE_MODE', 'MERGE_MSG', 'MERGE_MSG.lock', 'SQUASH_MSG'].map((file) => `worktrees/task-1/${file}`), // to merge, to revert and to pick commits
+  ]) assert.ok(roots.includes(`/m/.git/${name}`), name);
+  // What is packed already is history that others may need, and no commit is ever written there.
+  assert.deepEqual(lockedFiles(where).filter((file) => file.includes('/objects')), ['/m/.git/objects/pack', '/m/.git/objects/info']);
   // A root covers everything below it, so neither these files nor a folder above them may be on the list.
   for (const name of ['commondir', 'gitdir', 'config.worktree', 'HEAD', 'locked', 'info/attributes', 'hooks/post-commit', 'rebase-merge/git-rebase-todo']) {
     const file = `/m/.git/worktrees/task-1/${name}`;
     assert.ok(!roots.some((root) => file === root || file.startsWith(`${root}/`)), name);
   }
+});
+
+test('where the repository keeps files with Git LFS, a lead can write to its store, and so can the look at its files', async () => {
+  const { where } = await setup();
+  const tree = await prepare(where);
+  const store = path.join(tree.common, 'lfs');
+  assert.ok(!writableRoots(tree).includes(store), 'most repositories have none');
+  fs.mkdirSync(store);
+  assert.ok(writableRoots(tree).includes(store));
+  fs.rmSync(profileLog, { force: true });
+  await dirtyFiles(tree, SANDBOX); // git asks the filter about files that may have changed, and the filter writes there
+  assert.match(fs.readFileSync(profileLog, 'utf8'), /\.git\/lfs"="write"/);
+  fs.rmdirSync(store);
+  fs.symlinkSync(world.dir, store);
+  assert.ok(!writableRoots(tree).includes(store), 'codex refuses links, and then the lead could not do anything at all');
 });
 
 // ------------------------------------------------------------------------------------- a git folder that was tampered with
@@ -175,6 +196,68 @@ test('the git folder is put back as it was, without following a link', async () 
   fs.writeFileSync(path.join(tree.dir, '.git'), 'gitdir: /somewhere/else\n');
   assert.deepEqual(restoreGitFolder(tree), ['.git']);
   assert.equal((await inTree(tree.dir, 'rev-parse', '--absolute-git-dir')).stdout.trim(), tree.gitdir);
+});
+
+test('what a lead puts in the place of a git file is removed, and nothing behind it is touched', async () => {
+  const { repo, id, where } = await setup();
+  const tree = await prepare(where);
+  await commit(tree.dir, 'work');
+  const precious = path.join(world.dir, `precious-${id}`);
+  fs.writeFileSync(precious, 'mine');
+  const replace = (file, by) => { fs.rmSync(file, { recursive: true, force: true }); by(file); };
+  const link = (to) => (file) => fs.symlinkSync(to, file);
+  replace(path.join(tree.gitdir, 'index'), link(path.join(tree.common, 'index')));
+  replace(path.join(tree.gitdir, 'COMMIT_EDITMSG'), (file) => fs.mkdirSync(path.join(file, 'deep'), { recursive: true }));
+  replace(path.join(tree.common, `logs/refs/heads/soma/${id}`), link(precious));
+  fs.rmSync(path.join(tree.gitdir, 'ORIG_HEAD'));
+  assert.equal((await run('mkfifo', [path.join(tree.gitdir, 'ORIG_HEAD')])).code, 0); // whoever opens one waits for ever
+  const [index, work] = [fs.readFileSync(path.join(tree.common, 'index')), repo.git('rev-parse', `soma/${id}`)];
+  assert.deepEqual(restoreGitFolder(tree).sort(), ['COMMIT_EDITMSG', 'ORIG_HEAD', 'index', `logs/refs/heads/soma/${id}`]);
+  assert.deepEqual([fs.readFileSync(precious, 'utf8'), fs.readFileSync(path.join(tree.common, 'index'))], ['mine', index]);
+  assert.equal(repo.git('rev-parse', `soma/${id}`), work);
+  assert.deepEqual(restoreGitFolder(tree), []);
+  await inTree(tree.dir, 'reset', '--quiet');
+  await commit(tree.dir, 'and git works again', { 'more.txt': '' });
+});
+
+test('a branch that was replaced by a link becomes a branch again, at the commit it led to', async () => {
+  const { repo, id, where } = await setup();
+  const tree = await prepare(where);
+  await commit(tree.dir, 'work');
+  const work = repo.git('rev-parse', `soma/${id}`);
+  repo.git('branch', 'feature', work);
+  const ref = path.join(tree.common, `refs/heads/soma/${id}`);
+  const link = (to) => { fs.rmSync(ref); fs.symlinkSync(to, ref); };
+  link('../feature');
+  assert.deepEqual(restoreGitFolder(tree), [`refs/heads/soma/${id}`]);
+  assert.ok(fs.lstatSync(ref).isFile());
+  await commit(tree.dir, 'more', { 'more.txt': '' });
+  assert.deepEqual([repo.git('rev-parse', `soma/${id}~1`), repo.git('rev-parse', 'feature')], [work, work], 'only its own branch moves');
+  for (const to of ['/dev/zero', path.join(repo.dir, 'README.md'), '/not/there']) { // no commit there, and one never ends
+    link(to);
+    assert.deepEqual(restoreGitFolder(tree), [`refs/heads/soma/${id}`]);
+    assert.ok(!fs.existsSync(ref));
+    fs.writeFileSync(ref, `${work}\n`);
+  }
+});
+
+test('a lead can go on committing when git has packed the refs of the repository', async () => {
+  const { repo, id, where } = await setup();
+  const tree = await prepare(where);
+  const folder = path.join(tree.common, 'refs/heads/soma'); // a lead may write files in there, but not make the folder
+  restoreGitFolder(tree);
+  repo.git('pack-refs', '--all');
+  assert.ok(!fs.existsSync(path.join(folder, id)) && fs.existsSync(folder), 'git removes a folder that has become empty');
+  assert.equal(repo.git('for-each-ref', '--format=%(refname:short)', 'refs/heads/soma'), `soma/${id}`);
+  assert.equal(repo.git('fsck'), '');
+  await commit(tree.dir, 'work');
+
+  const second = await prepare({ ...where, id: `${id}-b` });
+  await discard(tree);
+  repo.git('pack-refs', '--all');
+  assert.ok(fs.existsSync(folder), 'another lead still needs it');
+  await discard(second, { alsoBranch: true });
+  assert.ok(!fs.existsSync(folder), 'the last one leaves nothing behind');
 });
 
 test('what is known about a worktree is written down where a lead cannot reach it', async () => {
@@ -314,7 +397,7 @@ test('commits are signed for the lead, and nothing else about them changes', asy
   assert.deepEqual([before.signed, before.wants_signature], [false, true]);
   const look = () => repo.git('log', '--date=raw', ALL_BUT_THE_SIGNATURE, `main..soma/${id}`);
   const old = look();
-  const head = await signCommits(tree, before.head);
+  const head = await signCommits(tree, before.head, SANDBOX);
   const after = await facts(repo, tree);
   assert.deepEqual([after.head, after.ahead, after.signed, after.dirty], [head, 2, true, []]);
   assert.notEqual(head, before.head);
@@ -332,7 +415,7 @@ test('a history that is not a line keeps its shape', async () => {
   repo.git('update-ref', `refs/heads/soma/${id}`, both);
   const shape = (sha) => repo.git('log', '--format=%s:%p', '--topo-order', `main..${sha}`).split('\n').map((line) => `${line.split(':')[0]} has ${line.split(' ').length} parent(s)`);
   const old = shape(both);
-  assert.deepEqual(shape(await signCommits(tree, both)), old);
+  assert.deepEqual(shape(await signCommits(tree, both, SANDBOX)), old);
   assert.equal(repo.git('log', '--format=%G?', `main..soma/${id}`), 'G\nG\nG');
 });
 
@@ -342,7 +425,7 @@ test('without a key that works, the branch stays as it is', async () => {
   await unsigned(tree, 'a', 'feat: a');
   const { head } = await facts(repo, tree);
   fs.rmSync(repo.signingKey);
-  await assert.rejects(signCommits(tree, head), { code: 'E_SIGN' });
+  await assert.rejects(signCommits(tree, head, SANDBOX), { code: 'E_SIGN' });
   assert.equal((await facts(repo, tree)).head, head);
 });
 
@@ -353,8 +436,50 @@ test('signing never follows a branch that has become a link', async () => {
   const { head } = await facts(repo, tree);
   repo.git('update-ref', 'refs/heads/other', head);
   fs.writeFileSync(path.join(tree.common, `refs/heads/soma/${id}`), 'ref: refs/heads/other\n');
-  await assert.rejects(signCommits(tree, head), { code: 'E_SIGN', message: /link/ });
+  await assert.rejects(signCommits(tree, head, SANDBOX), { code: 'E_SIGN', message: /link/ });
   assert.equal(repo.git('rev-parse', 'other'), head, 'the other branch has not moved');
+});
+
+test('the branch is moved inside the sandbox, which may write nothing else in the repository', async () => {
+  const { repo, id, where } = await setup({ sign: true });
+  const tree = await prepare(where);
+  await unsigned(tree, 'a', 'feat: a');
+  const { head } = await facts(repo, tree);
+  for (const log of [sandboxLog, profileLog]) fs.rmSync(log, { force: true });
+  await signCommits(tree, head, SANDBOX);
+  assert.match(fs.readFileSync(sandboxLog, 'utf8'), new RegExp(`^git .*update-ref .*refs/heads/soma/${id} \\w+ \\w+\\n$`)); // a lead may have made its log a link to anywhere
+  const writable = [...fs.readFileSync(profileLog, 'utf8').matchAll(/"([^"]+)"="write"/g)].map(([, file]) => file).filter((file) => file.startsWith(tree.common));
+  assert.deepEqual(writable.map((file) => path.relative(tree.common, file)).sort(), [`logs/refs/heads/soma/${id}`, `refs/heads/soma/${id}`, `refs/heads/soma/${id}.lock`]);
+});
+
+test('commits that a lead took over from its base branch stay as they are, and nobody holds them against it', async () => {
+  const { repo, id, where } = await setup({ sign: true });
+  const tree = await prepare(where);
+  await unsigned(tree, 'a', 'feat: a');
+  const theirs = async (name) => {
+    fs.writeFileSync(path.join(repo.dir, name), '');
+    repo.git('add', '-A');
+    repo.git('-c', 'user.name=A Colleague', 'commit', '--quiet', '--no-gpg-sign', '-m', `feat: ${name}\n\nCo-authored-by: Bot <bot@example.invalid>`);
+    return repo.git('rev-parse', 'HEAD');
+  };
+  const merged = await theirs('one');
+  assert.equal((await inTree(tree.dir, 'merge', '--quiet', '--no-edit', 'main')).code, 0);
+  await unsigned(tree, 'b', 'feat: b');
+  // One that came by way of a remote, and is on no local branch.
+  repo.git('checkout', '--quiet', '-b', 'aside');
+  const fetched = await theirs('two');
+  repo.git('checkout', '--quiet', 'main');
+  repo.git('update-ref', 'refs/remotes/origin/main', fetched);
+  repo.git('branch', '--quiet', '-D', 'aside');
+  assert.equal((await inTree(tree.dir, 'merge', '--quiet', '--no-edit', 'origin/main')).code, 0);
+
+  const before = await facts(repo, tree);
+  assert.deepEqual([before.trailers, before.signed], [[], false]);
+  await signCommits(tree, before.head, SANDBOX);
+  const after = await facts(repo, tree);
+  assert.deepEqual([after.trailers, after.signed], [[], true]);
+  for (const sha of [merged, fetched]) assert.equal((await run('git', ['-C', repo.dir, 'merge-base', '--is-ancestor', sha, `soma/${id}`])).code, 0, 'the same commit, not a copy with our signature');
+  assert.equal(repo.git('log', '--first-parent', '--format=%G?', `main..soma/${id}`), 'G\nG\nG\nG');
 });
 
 test('a branch that moved while we signed is not overwritten', async () => {
@@ -363,6 +488,6 @@ test('a branch that moved while we signed is not overwritten', async () => {
   await unsigned(tree, 'a', 'feat: a');
   const { head } = await facts(repo, tree);
   await unsigned(tree, 'b', 'feat: b');
-  await assert.rejects(signCommits(tree, head), { code: 'E_SIGN' });
+  await assert.rejects(signCommits(tree, head, SANDBOX), { code: 'E_SIGN' });
   assert.equal((await facts(repo, tree)).ahead, 2);
 });

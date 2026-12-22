@@ -134,9 +134,17 @@ test('for a closed lead the check also opens a file that nothing mentions', asyn
   assert.deepEqual(await tried(['~/.ssh'], { closed: true, unmentioned: neighbour }), [neighbour], 'this stand-in closes only what is denied by name');
 });
 
+test('the check runs with the very limits of the lead, files in the repository included', async () => {
+  codexThat('() => true');
+  await stillReadable({ ...KEYS, git: [], denied: ['~/.ssh'] }, { ...where, ...FILES });
+  assert.match(fs.readFileSync(calls, 'utf8'), /worktrees\/a\/index\\"=\\"write\\".*worktrees\/a\/commondir\\"=\\"read\\"/, 'or a lead whose sandbox codex refuses would start, and could not run a single command');
+});
+
 test('a check that can\'t be made is an error, not a pass', async () => {
   codexThat('() => true');
   await assert.rejects(stillReadable({ ...KEYS, git: [], denied: ['~/.ssh'] }, { ...where, dir: '/nowhere' }), { code: 'E_SANDBOX' });
+  fs.writeFileSync(path.join(world.bin, 'codex'), '#!/bin/sh\nprintf "warning: x\\nError: a writable root is a link\\nYou could allow that in the settings.\\n" >&2\nexit 1\n', { mode: 0o755 });
+  await assert.rejects(tried(['~/.ssh']), { code: 'E_SANDBOX', message: /could not be tried: Error: a writable root is a link$/ }, 'the error, and not the advice after it');
 });
 
 test('commands of ours have the same limits as the lead\'s, but never a network', async () => {

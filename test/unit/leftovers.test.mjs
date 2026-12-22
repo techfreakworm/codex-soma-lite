@@ -41,15 +41,15 @@ test('what a lead has left ends, whether somebody wrote it down or not', async (
 
 test('a lead can\'t write into the log of the operator with the names of its folders', async (t) => {
   const s = scene(t);
-  const folder = path.join(s.tree, 'red \u001b[31m\nand a line of its own');
+  const folder = path.join(fs.realpathSync(s.tree), 'red \u001b[31m\nand a line of its own');
   fs.mkdirSync(folder);
   await s.orphan(folder);
+  // lsof writes such a name as text. On Linux it comes as it is.
+  const deps = { ...processDeps, whereabouts: async (pids) => Object.fromEntries(Object.entries(await processDeps.whereabouts(pids)).map(([pid, seen]) => [pid, seen.cwd?.includes('/red ') ? { ...seen, cwd: folder } : seen])) };
   const said = [];
-  await endAll(s.files, { say: (line) => said.push(line) });
+  await endAll(s.files, { say: (line) => said.push(line) }, deps);
   assert.equal(said.length, 1);
-  assert.match(said[0], /sleep in \/.*\/red .*31m.*and a line of its own$/);
-  // eslint-disable-next-line no-control-regex
-  assert.doesNotMatch(said[0], /[\u0000-\u001f]/);
+  assert.match(said[0], /sleep in \/.*\/red \[31m and a line of its own$/);
 });
 
 test('nothing has to be readable for it but the folders', async (t) => {

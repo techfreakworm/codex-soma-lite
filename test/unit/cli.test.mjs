@@ -24,6 +24,7 @@ fs.appendFileSync(${JSON.stringify(path.join(w.dir, 'codex-calls'))}, JSON.strin
 if (args[0] === '--version') console.log('codex-cli 0.174.0');
 if (args[0] === 'login') console.log('Logged in using ChatGPT');
 if (args[0] === 'mcp') fs.appendFileSync(config, '[mcp_servers.codex_soma]\\n');
+if (args[0] === 'sandbox') console.log(process.env.HOME && fs.existsSync(process.env.HOME + '/leaky') ? '~/.ssh\\ntried' : 'tried');
 if (args[0] === 'app-server') require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line); if (m.id === undefined) return;
   if (m.method === 'config/batchWrite') for (const e of m.params.edits) fs.appendFileSync(config, e.keyPath + ' = ' + JSON.stringify(e.value) + '\\n');
@@ -95,6 +96,9 @@ test('status shows the fleet at a glance, and all of it as JSON', async (t) => {
   assert.match(out, /watchdog +not running/);
   assert.match(out, /orchestrator +none/);
   assert.match(out, /\na +waiting +H2 +0 % +asks: Which\[31m colour\?/);
+  const soon = Math.floor(Date.now() / 1000) + 3600;
+  writeJsonAtomic(s.p.lead('a').usage, { rate: { at: Date.now(), primary: { used_percent: 41.6, window_minutes: 300, resets_at_s: soon }, secondary: { used_percent: 7, window_minutes: 10_080, resets_at_s: soon + 86_400 } } });
+  assert.match(await s.ok('status'), /usage limits +5 hours: 42 % used, resets \d\d:\d\d; week: 7 % used, resets \w{3} \d\d:\d\d\n/);
   s.set('a', { status: 'parked', reason: 'budget' });
   assert.match(await s.ok('status'), /\na +parked .*out of budget: codex-soma budget a --tokens N/);
   assert.equal(JSON.parse(await s.ok('status', '--json')).leads[0].id, 'a');
@@ -211,10 +215,19 @@ test('doctor finds what would strand a lead', async (t) => {
   assert.equal(good.code, 0, good.out + good.err);
   assert.match(good.out, /ok +codex +0\.174\.0/);
   assert.match(good.out, /ok +repo app/);
+  assert.match(good.out, /ok +keys +closed to leads, and tried/);
+  fs.writeFileSync(path.join(s.w.userHome, 'leaky'), '');
+  const leaky = await s.cli('doctor');
+  assert.deepEqual([leaky.code, /FAIL +keys .*~\/\.ssh/.test(leaky.out)], [2, true], leaky.out);
+  fs.rmSync(path.join(s.w.userHome, 'leaky'));
   fs.writeFileSync(path.join(s.w.codexHome, 'AGENTS.md'), 'hello');
   fs.mkdirSync(path.join(s.w.codexHome, 'rules'));
   fs.writeFileSync(path.join(s.w.codexHome, 'rules/default.rules'), 'prefix_rule(pattern=["x"], decision="allow")\n');
   assert.match((await s.cli('doctor')).out, /note +AGENTS\.md[\s\S]*note +rules/);
+  writeJsonAtomic(s.p.config, { deny_read: false, repos: { app: { path: s.repo.dir } } });
+  assert.match((await s.cli('doctor')).out, /warn +keys .*everything that you can/);
+  writeJsonAtomic(s.p.config, { repos: { app: { path: s.repo.dir, internet: true, hosts: ['a.org'], web_search: true } } });
+  assert.match((await s.cli('doctor')).out, /ok +repo app .*internet on, but only for a\.org.*web search on/);
   writeJsonAtomic(s.p.config, { repos: { app: { path: s.repo.dir, base_branch: 'develop' }, gone: { path: '/nonexistent' } } });
   const bad = await s.cli('doctor');
   assert.equal(bad.code, 2);

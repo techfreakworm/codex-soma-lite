@@ -12,7 +12,7 @@ import { BUS } from '../lib/agent.mjs';
 import { parseBacklog } from '../lib/backlog.mjs';
 import { createControls } from '../lib/bus.mjs';
 import { plain, run } from '../lib/codex.mjs';
-import { loadConfig } from '../lib/config.mjs';
+import { describeNetwork, loadConfig } from '../lib/config.mjs';
 import { composeDigest, writeDigest } from '../lib/digest.mjs';
 import { allEvents, appendEvent, clampPayload } from '../lib/events.mjs';
 import { getRow, readFleet, updateFleet } from '../lib/fleet.mjs';
@@ -21,6 +21,7 @@ import { isStale, readLease } from '../lib/lease.mjs';
 import { runOrch } from '../lib/orch-runner.mjs';
 import { SomaError, ensureTree, paths, resolveHome } from '../lib/paths.mjs';
 import { runLead } from '../lib/runner.mjs';
+import { limitsOf, stillReadable } from '../lib/sandbox.mjs';
 import { createTmux, serviceEnv } from '../lib/tmux.mjs';
 import { runGate } from '../lib/verify.mjs';
 import { defaultDeps, loop, tick } from '../lib/watchdog.mjs';
@@ -216,6 +217,7 @@ async function doctor(args) {
   } catch (e) {
     add('FAIL', 'settings', e.message);
   }
+  if (config && version) add(...await checkKeys(p.home, config));
   if (config && Object.keys(config.repos).length === 0) add('warn', 'repos', `none named in ${p.config}, so nothing can be queued`);
   for (const [key, repo] of Object.entries(config?.repos ?? {})) add(...await checkRepo(key, repo));
 
@@ -230,14 +232,27 @@ async function doctor(args) {
   return failed === 0 ? 0 : 2;
 }
 
-async function checkRepo(key, { path, base_branch: base, setup }) {
+/** Codex doesn't say when it ignores a rule, so the lock is tried. */
+async function checkKeys(home, config) {
+  const limits = limitsOf(home, config);
+  if (limits.denied.length === 0) return ['warn', 'keys', 'deny_read is false, so leads can read everything that you can, keys and logins included'];
+  try {
+    const open = await stillReadable(limits, { dir: home, tmp: join(home, 'state', 'tmp'), env });
+    return open.length === 0 ? ['ok', 'keys', 'closed to leads, and tried'] : ['FAIL', 'keys', `leads could read ${open.join(', ')}. No lead starts like that`];
+  } catch (e) {
+    return ['FAIL', 'keys', e.message];
+  }
+}
+
+async function checkRepo(key, { path, base_branch: base, setup, internet, hosts, web_search: search }) {
   const git = (...args) => run('git', ['-C', path, ...args]);
   const name = `repo ${key}`;
   if ((await git('rev-parse', '--git-dir')).code !== 0) return ['FAIL', name, `${path} is not a git repository`];
   const format = (await git('rev-parse', '--show-ref-format')).stdout.trim();
   if (format !== 'files' && !format.startsWith('--')) return ['FAIL', name, `keeps its refs as "${format}"; leads need: git refs migrate --ref-format=files`];
   if ((await git('rev-parse', '--verify', '--quiet', `refs/heads/${base}`)).code !== 0) return ['FAIL', name, `has no local branch "${base}"; nothing is fetched, so create it`];
-  return ['ok', name, `${path}, from ${base}${setup ? `, setup: ${setup}` : ', no setup command'}`];
+  const more = [setup ? `setup: ${setup}` : 'no setup command', ...(internet ? [`internet ${describeNetwork({ internet, hosts })}`] : []), ...(search ? ['web search on'] : [])];
+  return ['ok', name, `${path}, from ${base}, ${more.join(', ')}`];
 }
 
 // ------------------------------------------------------------------------------------------------------------------ run
@@ -379,6 +394,16 @@ const ago = (ms) => {
   return s < 120 ? `${s} s ago` : s < 7200 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
 };
 const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
+const dayAndClock = (ms) => `${new Date(ms).toDateString().slice(0, 3)} ${clock(ms)}`;
+
+/** How much of the account's limits is used, by the newest numbers a lead has seen. */
+function describeLimits(limits) {
+  const windows = [limits?.primary, limits?.secondary].filter(Boolean).map(({ used_percent: used, window_minutes: minutes, resets_at: at }) => {
+    const long = minutes > 24 * 60;
+    return `${minutes === 10_080 ? 'week' : `${Math.round(minutes / 60)} hours`}: ${Math.round(used)} % used, resets ${long ? dayAndClock(at) : clock(at)}`;
+  });
+  return windows.length > 0 ? windows.join('; ') : 'not known yet';
+}
 
 const PARKED = {
   budget: (id) => `out of budget: codex-soma budget ${id} --tokens N`,
@@ -410,7 +435,7 @@ function status(args) {
     ['watchdog', lives(dog) ? `running, last tick ${ago(dog.beat)}` : 'not running; start it with: codex-soma up'],
     ['orchestrator', now.lease ? `${now.lease.kind}, ${now.lease.stale ? 'silent since' : 'last seen'} ${ago(now.lease.heartbeat_at)}` : 'none'],
     ['queue', now.paused ? `PAUSED${now.pause_reason ? `: ${oneLine(now.pause_reason)}` : ''}` : 'open'],
-    ['usage limit', now.frozen_until ? `no new leads until ${clock(now.frozen_until)}` : 'fine'],
+    ['usage limits', `${describeLimits(now.limits)}${now.frozen_until ? `. No new leads until ${dayAndClock(now.frozen_until)}` : ''}`],
     ['slots', `${now.slots.used} of ${now.slots.max}`],
   ];
   for (const [name, value] of rows) say(`${name.padEnd(13)} ${value}`);

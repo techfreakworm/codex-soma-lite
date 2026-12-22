@@ -82,7 +82,7 @@ test('9. a turn without a report is nudged, then parked', () => {
 test('every placeholder of the real lead contract is filled in', () => {
   const template = readFileSync(new URL('../../prompts/lead.md', import.meta.url), 'utf8');
   const text = renderInstructions(template, {
-    id: 'cr-1', repo: 'app', worktree: '/w/$& x', branch: 'soma/cr-1', base_branch: 'main', base_sha: 'abc123', verify_hint: null, model: 'm', effort: 'high',
+    id: 'cr-1', repo: 'app', worktree: '/w/$& x', branch: 'soma/cr-1', base_branch: 'main', base_sha: 'abc123', verify_hint: null, model: 'm', effort: 'high', network: 'off',
   });
   assert.ok(!/\{\{|undefined|null/.test(text.replace(/`\{answer\}`/g, '')), 'nothing left over');
   assert.ok(text.includes('`/w/$& x`'), 'values are inserted as they are');

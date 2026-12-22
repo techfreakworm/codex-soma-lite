@@ -191,6 +191,23 @@ test('what setup has made is there for a check, whoever has changed it since, an
   assert.deepEqual([task.gate().pass, task.gate().verify.setup_changed], [true, 1], 'the second one as the first has left it');
 });
 
+test('a check first puts back what an earlier one, which was killed, had moved', async () => {
+  const seen = path.join(world.dir, 'seen');
+  const task = await completing({ verify_hint: `ls > ${seen}` });
+  const { aside } = paths(world.home).lead(task.id);
+  fs.writeFileSync(path.join(task.tree.dir, '.gitignore'), '*.log\n');
+  await run('git', ['-C', task.tree.dir, 'add', '.gitignore']);
+  await task.work('one.txt');
+  fs.mkdirSync(path.join(aside, 'files'), { recursive: true });
+  fs.writeFileSync(path.join(aside, 'files/earlier.log'), 'mine\n');
+  fs.writeFileSync(path.join(aside, 'list'), ['.', '1', 'earlier.log'].map((part) => `${part}\0`).join(''));
+  fs.writeFileSync(path.join(task.tree.dir, 'later.log'), 'mine too\n');
+  await runGate({ home: world.home, id: task.id });
+  assert.equal(task.gate().pass, true);
+  assert.doesNotMatch(fs.readFileSync(seen, 'utf8'), /\.log/);
+  assert.deepEqual(['earlier.log', 'later.log'].map((name) => fs.readFileSync(path.join(task.tree.dir, name), 'utf8')), ['mine\n', 'mine too\n'], 'or the list of this check would have taken the place of the other one');
+});
+
 test('checks that are interrupted count for nothing', async () => {
   const note = path.join(world.dir, 'check.pid');
   const task = await completing({ verify_hint: `[ -e ${note} ] || { echo $$ > ${note}; sleep 60; }` });

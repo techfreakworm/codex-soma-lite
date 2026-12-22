@@ -27,6 +27,7 @@ if (args[0] === 'login') { if (fs.existsSync(process.env.HOME + '/logged-out')) 
 if (args[0] === 'debug') console.log(JSON.stringify({ models: [['gpt-6.3-astra', 'code_mode_only', ['low', 'high']], ['gpt-6-luna', 'code_mode_only', ['low']], ['gpt-5.5', undefined, ['low']]]
   .filter(([slug]) => !(slug === 'gpt-6.3-astra' && fs.existsSync(process.env.HOME + '/logged-out'))).map(([slug, tool_mode, levels]) => ({ slug, tool_mode, supported_reasoning_levels: levels.map((effort) => ({ effort })) })) }));
 if (args[0] === 'mcp') fs.appendFileSync(config, '[mcp_servers.codex_soma]\\n');
+if (args[0] === 'sandbox' && args.includes('/bin/bash')) process.exit(require('node:child_process').spawnSync('/bin/bash', args.slice(args.indexOf('/bin/bash') + 1), { stdio: 'inherit' }).status);
 if (args[0] === 'sandbox' && args.includes('git')) process.exit(require('node:child_process').spawnSync('git', args.slice(args.lastIndexOf('git') + 1), { stdio: 'inherit' }).status);
 if (args[0] === 'sandbox') console.log(process.env.HOME && fs.existsSync(process.env.HOME + '/leaky') ? '~/.ssh\\ntried' : 'tried');
 if (args[0] === 'app-server') require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
@@ -322,6 +323,31 @@ test('clean says which files that git ignores go along, and keeps them when the 
   assert.deepEqual([/results\//.test(said), /cache/.test(said), fs.existsSync(trees.a.dir), fs.existsSync(trees.b.dir)], [true, false, false, false], said);
 });
 
+test('clean also finds what a check that was killed had moved aside', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  const tree = await prepare({ repo: s.repo.dir, repoKey: 'app', id: 'a', base: 'main', home: s.w.home });
+  recordTree(s.w.home, 'a', tree);
+  s.set('a', { status: 'failed', worktree: tree.dir, branch: tree.branch, base_sha: tree.base_sha });
+  const { aside } = s.p.lead('a');
+  fs.mkdirSync(path.join(aside, 'files'), { recursive: true });
+  fs.writeFileSync(path.join(aside, 'files/hours of work.txt'), 'x');
+  fs.writeFileSync(path.join(aside, 'list'), ['.', '1', 'hours of work.txt'].map((part) => `${part}\0`).join(''));
+  const { code, err } = await s.cli('clean', 'a');
+  assert.deepEqual([code, /not committed: hours of work\.txt/.test(err), fs.existsSync(path.join(tree.dir, 'hours of work.txt'))], [3, true, true], err);
+  await s.ok('clean', 'a', '--force');
+  assert.ok(!fs.existsSync(aside) && !fs.existsSync(tree.dir));
+});
+
+test('status --json has nothing in it that a terminal would obey', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('odd.json', JSON.stringify([{ id: 'a', title: 'red \u001b[31m and \u009b2J', repo: 'app', brief: 'x' }])));
+  const out = await s.ok('status', '--json');
+  // eslint-disable-next-line no-control-regex
+  assert.doesNotMatch(out, /[\u001b\u007f-\u009f]/);
+  assert.equal(JSON.parse(out).leads[0].title, 'red \u001b[31m and \u009b2J', 'and nothing is lost');
+});
+
 test('events and digest read without marking anything as read', async (t) => {
   const s = scene(t);
   await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
@@ -507,6 +533,28 @@ test('down --all stops everything, also when the settings or the fleet file are 
     assert.match(out, /stopped a\./);
     assert.deepEqual([pidStart(pid), await tmux.list()], [null, []]);
   }
+});
+
+test('down --all ends whoever does not listen, and names what it could not end', async (t) => {
+  const s = scene(t, { stop_grace_s: 0 });
+  await s.ok('enqueue', '--file', s.file('two.json', tasks('deaf', 'undead')));
+  const deaf = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); console.log('up'); setInterval(() => {}, 1000)"], { stdio: ['ignore', 'pipe', 'ignore'] });
+  t.after(() => deaf.kill('SIGKILL'));
+  await new Promise((resolve) => { deaf.stdout.once('data', resolve); });
+  const running = (id, { pid }) => writeJsonAtomic(s.p.lead(id).runner, { ...DEAD, pid, start: pidStart(pid) });
+  for (const id of ['deaf', 'undead']) s.set(id, { status: 'running', launched_at: Date.now() - 60_000 });
+  running('deaf', deaf);
+  // Somebody else starts this one again and again.
+  let over = false;
+  let last;
+  const again = () => { last = spawn('sleep', ['60']); last.on('exit', () => { if (!over) again(); }); running('undead', last); };
+  t.after(() => { over = true; last.kill('SIGKILL'); });
+  again();
+  const { code, out, err } = await s.cli('down', '--all');
+  assert.equal(code, 3, out);
+  assert.match(err, /^could not stop undead \(its runner, process \d+\)$/m);
+  assert.doesNotMatch(err, /deaf/);
+  await waitFor(() => deaf.signalCode === 'SIGKILL', { what: 'the deaf one to be ended' });
 });
 
 test('down --all goes by what runs, not by the list of tasks', needsTmux, async (t) => {

@@ -157,6 +157,32 @@ test('nobody is declared dead while tmux cannot be read, or while the process is
   assert.deepEqual(s.types(), ['SPAWNED', 'LEAD_DEAD'], 'the same pid, but another process');
 });
 
+test('a runner that nobody can look up is not declared dead: a second one would do more harm', async (t) => {
+  const s = scene(t, ['a']);
+  await s.tick();
+  s.runner('a', 101);
+  const { pidStart } = s.deps;
+  s.deps.pidStart = (pid) => { if (pid === 101) throw new Error('ps took too long'); return pidStart(pid); };
+  await s.tick(MIN);
+  assert.deepEqual([s.types(), s.launched, s.row('a').status], [['SPAWNED'], ['a'], 'running']);
+});
+
+test('a row that somebody moves on while the watchdog looks at it stays where it is', async (t) => {
+  const s = scene(t, ['a', 'b']);
+  await s.tick();
+  // It is long dead. But while its last words are read, the operator kills it.
+  s.deps.tmux.capture = async () => { s.set('a', 'killed', { reason: 'by hand' }); return ''; };
+  await s.tick(MIN);
+  assert.deepEqual([s.row('a').status, s.row('a').reason, s.row('a').attempts, s.row('a').not_before], ['killed', 'by hand', 0, null]);
+  // The same for one that is given up.
+  s.configure({ revive: { max: 0, cooldown_s: [1] } });
+  s.set('b', 'running', { launched_at: s.now });
+  s.deps.tmux.capture = async () => { s.set('b', 'completing'); return ''; };
+  s.deps.startGate = async () => {};
+  await s.tick(MIN);
+  assert.equal(s.row('b').status, 'completing');
+});
+
 test('a runner that was shut down, or died while waiting, comes back without using an attempt', async (t) => {
   const s = scene(t, ['a', 'b']);
   s.set('a', 'running', { launched_at: START - MIN });
@@ -621,8 +647,11 @@ test('one round that fails does not end the watchdog', async (t) => {
     if (rounds === 2) fs.chmodSync(path.dirname(s.p.watchdog), 0o700);
     if (rounds === 4) process.listeners('SIGTERM').at(-1)(); // only the one of the loop: the test runner and the helpers have theirs
   };
+  s.deps.tmux.list = async () => { throw new Error('red \u001b[31m name'); };
   await loop(s.deps);
   assert.equal(rounds, 4);
+  // eslint-disable-next-line no-control-regex
+  assert.ok(/red .* name/.test(said.join('\n')) && !/\u001b/.test(said.join('\n')), 'what a lead has named can be in an error');
   assert.match(said.join('\n'), /!! tick: .*EACCES/);
   assert.match(said.at(-1), /stopped/);
 });
@@ -695,6 +724,10 @@ test('a lock that a killed lead left in the repository is removed, but none that
   fs.writeFileSync(lock, '');
   await ticks(10);
   assert.ok(fs.existsSync(lock), 'another one, by somebody who is at work');
+  fs.rmSync(lock);
+  fs.writeFileSync(lock, ''); // and one more, between two looks
+  await ticks(10);
+  assert.ok(fs.existsSync(lock), 'that there is always one does not make any of them old');
   await ticks(5);
   assert.ok(!fs.existsSync(lock));
 });

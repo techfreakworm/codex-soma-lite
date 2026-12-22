@@ -187,14 +187,14 @@ const files = (name) => ({ turnsFile: path.join(world.dir, `${name}.jsonl`), std
 test('runCodex hands over events in order, keeps the raw stream and the end of stderr', async () => {
   const env = fakeBinary('ok', `
     process.stdout.write('{"type":"thread.started","thread_id":"t"}\\nnot json\\n{"type":"turn.com');
-    setTimeout(() => { process.stdout.write('pleted","usage":{}}\\n{"type":"error","message":"no newline"}'); process.stderr.write('warned ' + process.argv.slice(2).join(' ')); process.exitCode = 3; }, 30);`);
+    setTimeout(() => { process.stdout.write('pleted","usage":{}}\\n{"type":"error","message":"no newline"}'); process.stderr.write('\\u001b[31mwarned ' + process.argv.slice(2).join(' ')); process.exitCode = 3; }, 30);`);
   const seen = [];
   const run = runCodex({ argv: ['exec', 'x'], env, cwd: world.dir, onEvent: (event) => seen.push(event.kind), ...files('ok') });
   assert.ok(run.pid > 0);
-  assert.deepEqual(await run.done, { exitCode: 3, signal: null, stderr: 'warned exec x', stopped: null, trouble: null });
+  assert.deepEqual(await run.done, { exitCode: 3, signal: null, stderr: '\u001b[31mwarned exec x', stopped: null, trouble: null });
   assert.deepEqual(seen, ['thread', 'completed', 'notice']);
   assert.equal(fs.readFileSync(files('ok').turnsFile, 'utf8').split('\n').length, 5);
-  assert.equal(fs.readFileSync(files('ok').stderrFile, 'utf8'), 'warned exec x\n');
+  assert.equal(fs.readFileSync(files('ok').stderrFile, 'utf8'), '[31mwarned exec x\n', 'it is read on a terminal');
 });
 
 test('a missing codex is an ordinary result, not an exception', async () => {
@@ -302,6 +302,16 @@ test('orphans are found by the folder they work in, and only the lead\'s own', n
   const root = fs.realpathSync(tree);
   assert.deepEqual(ended.sort((a, b) => a.pid - b.pid), [{ pid: top, program: '/bin/sleep', cwd: root }, { pid: sub, program: '/bin/sleep', cwd: path.join(root, 'sub') }].sort((a, b) => a.pid - b.pid), 'whoever wonders can look it up');
   assert.equal((await run('tmux', ['-L', w.socket, 'has-session', '-t', 'x'], { env: w.env })).code, 0);
+});
+
+test('nobody else\'s orphan is ended, nor a terminal server, nor whatever we run in', async () => {
+  const me = process.getuid();
+  const row = (pid, parent, uid, program) => `${pid} ${parent} Tue Dec 22 10:00:00 2026 ${uid} ${program}\n`;
+  const table = row(10, 1, me, 'node') + row(20, 1, me + 1, 'node') + row(30, 1, me, '/bin/zsh') + row(31, 30, me, 'node') + row(40, 1, me, '/opt/homebrew/bin/tmux')
+    + row(41, 1, me, '/usr/bin/SCREEN') + row(42, 1, me, 'zellij') + row(50, 30, me, 'node');
+  const deps = { ...processDeps, pid: 31, ps: async () => table, whereabouts: async (pids) => Object.fromEntries(pids.map((pid) => [pid, { cwd: fs.realpathSync(world.dir), program: 'x' }])) };
+  const found = await orphansIn([world.dir], { since: 0, until: Date.parse('2026-12-23T00:00:00Z') }, deps);
+  assert.deepEqual(found.map(({ pid }) => pid), [10], '20 is somebody else\'s, 30 is the shell that we were started from, and 50 has a parent');
 });
 
 test('run returns what a command printed, and never throws', async () => {

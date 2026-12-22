@@ -513,6 +513,15 @@ test('a new runner shows that it lives before it cleans up, and remembers what t
   assert.deepEqual([after.codex, after.since], [null, after.start]);
 });
 
+test('what a lead reports can\'t steer the terminal of whoever watches it', async () => {
+  const lead = play([[{ file: { type: 'ERROR', payload: { message: 'red \u001b[31m \u009b2J' } } }]]);
+  assert.equal(await lead.start(), 'failed');
+  const all = lead.printed.join('\n');
+  assert.match(all, /→ failed \(the lead reported: red \[31m 2J\)/);
+  // eslint-disable-next-line no-control-regex
+  assert.doesNotMatch(all, /[\u001b\u0080-\u009f]/);
+});
+
 test('a report whose runner died before it could act on it counts', async () => {
   for (const [report, status, reason] of [
     [{ type: 'COMPLETED', payload: { summary: 's' } }, 'completing', null], [{ type: 'ERROR', payload: { message: 'no database' } }, 'failed', 'the lead reported: no database'],

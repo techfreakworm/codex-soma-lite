@@ -71,6 +71,16 @@ test('readJson returns what writeJsonAtomic wrote, and leaves no scratch file', 
   assert.equal(readFileSync(join(dir, 'x.md'), 'utf8'), 'hello\n');
 });
 
+test('a file is replaced, never written into, so nobody reads half of it', () => {
+  const file = join(scratch(), 'replaced.json');
+  writeJsonAtomic(file, { text: 'old' });
+  const reader = fs.openSync(file, 'r'); // somebody has just opened it
+  writeJsonAtomic(file, { text: 'new and longer' });
+  assert.deepEqual(JSON.parse(readFileSync(reader, 'utf8')), { text: 'old' });
+  fs.closeSync(reader);
+  assert.deepEqual(readJson(file), { text: 'new and longer' });
+});
+
 test('a missing file is the caller\'s default, or an error when there is none', () => {
   const file = join(scratch(), 'none.json');
   assert.deepEqual(readJson(file, { missing: { tasks: [] } }), { tasks: [] });

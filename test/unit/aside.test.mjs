@@ -119,6 +119,16 @@ test('whoever comes after a crash can put everything back, wherever it happened'
   assert.deepEqual(s.all(), before, 'and doing it twice does no harm');
 });
 
+test('a file that is aside and on no list is not thrown away', async () => {
+  const s = await scene();
+  s.put('one.log');
+  await s.aside();
+  const lost = path.join(s.files.aside, 'files/whose.log');
+  fs.writeFileSync(lost, 'nobody knows where this belongs\n');
+  await assert.rejects(s.back(), { code: 'E_ASIDE', message: new RegExp(`whose\\.log has no place any more.*is in ${s.files.aside}/files`) });
+  assert.ok(fs.existsSync(lost) && fs.existsSync(s.at('one.log')));
+});
+
 test('whoever comes next gives back what a check that was killed had moved, but only one at a time', async () => {
   const s = await scene();
   recordTree(world.home, s.id, s.tree);

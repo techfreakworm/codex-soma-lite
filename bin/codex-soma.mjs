@@ -419,20 +419,16 @@ async function stopAll(p, tmux) {
   const told = new Set();
   const patience = Date.now() + patienceOf(p.home) * 1000;
   let left = [];
-  for (let quiet = 0; quiet < 4;) {
-    left = await atWork(p, tmux);
-    for (const { id, pid } of left) {
+  for (let quiet = 0; quiet < 4 && Date.now() < patience + 3000; await delay(150)) {
+    const found = await atWork(p, tmux);
+    for (const { id, pid } of found) {
       if (!id.startsWith('the ')) names.add(id);
       if (!told.has(pid)) end(pid, 'SIGTERM');
       told.add(pid);
     }
-    quiet = left.length === 0 ? quiet + 1 : 0;
-    if (Date.now() > patience) break;
-    await delay(150);
-  }
-  if (left.length > 0) {
-    await sweep(left);
-    await until(async () => (left = await atWork(p, tmux)).length === 0, 3);
+    if (Date.now() > patience) await sweep(found);
+    quiet = found.length === 0 ? quiet + 1 : 0;
+    if (found.length > 0 || quiet === 4) left = found;
   }
   for (const pane of await tmux.list() ?? []) if (isOurs(pane)) await tmux.kill(pane.session);
   const trouble = left.map(({ id, what, pid }) => `could not stop ${id} (${what}, process ${pid})`);
@@ -589,7 +585,8 @@ function status(args) {
   const { json } = read(args, [], { json: FLAG });
   const now = controls().status();
   if (json) {
-    say(JSON.stringify(now, null, 2));
+    // JSON writes the older control characters as text, but not these.
+    say(JSON.stringify(now, null, 2).replace(/[\u007f-\u009f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
     return 0;
   }
   const p = paths(homeOf());

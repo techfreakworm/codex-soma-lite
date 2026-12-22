@@ -39,6 +39,19 @@ test('what a lead has left ends, whether somebody wrote it down or not', async (
   assert.deepEqual(await endAll(s.files), { ended: [], left: [], unsure: null });
 });
 
+test('a lead can\'t write into the log of the operator with the names of its folders', async (t) => {
+  const s = scene(t);
+  const folder = path.join(s.tree, 'red \u001b[31m\nand a line of its own');
+  fs.mkdirSync(folder);
+  await s.orphan(folder);
+  const said = [];
+  await endAll(s.files, { say: (line) => said.push(line) });
+  assert.equal(said.length, 1);
+  assert.match(said[0], /sleep in \/.*\/red .*31m.*and a line of its own$/);
+  // eslint-disable-next-line no-control-regex
+  assert.doesNotMatch(said[0], /[\u0000-\u001f]/);
+});
+
 test('nothing has to be readable for it but the folders', async (t) => {
   const s = scene(t);
   const pid = await s.orphan(s.tree);

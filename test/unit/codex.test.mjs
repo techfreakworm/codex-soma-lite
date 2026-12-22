@@ -42,13 +42,14 @@ test('a lead starts with the launch line of the plan', () => {
   assert.deepEqual(lead(), [
     'exec', '--json', '--ignore-user-config', '--ignore-rules',
     '--disable', 'apps', '--disable', 'plugins', '--disable', 'goals', '--disable', 'image_generation',
-    '--disable', 'unbounded_connection_retries',
+    '--disable', 'sleep_tool', '--disable', 'unbounded_connection_retries',
     '-m', 'gpt-6-luna', '-c', 'model_reasoning_effort="low"', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"',
     '-c', 'allow_login_shell=false', '-c', 'agents.enabled=false', '-c', 'web_search="disabled"', '-c', 'skills.include_instructions=false',
+    '-c', 'features.code_mode.direct_only_tool_namespaces=["mcp__codex_soma"]', '-c', 'tools.experimental_request_user_input.enabled=false',
     '-c', 'mcp_servers.codex_soma={command="/n/node",args=["/p/bin/codex-soma-bus.mjs"],env={CODEX_SOMA_HOME="/r",CODEX_SOMA_ROLE="lead",CODEX_SOMA_LEAD_ID="cr-1"},required=true,startup_timeout_sec=20,tool_timeout_sec=120,default_tools_approval_mode="approve"}',
     '-c', 'developer_instructions="Rules"',
     '-c', 'sandbox_workspace_write.writable_roots=["/g/wt","/g/objects"]', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
-    '-c', 'shell_environment_policy.set={TMPPREFIX="/r/leads/cr-1/tmp/zsh"}',
+    '-c', 'shell_environment_policy.set={TMPPREFIX="/r/leads/cr-1/tmp/zsh",GIT_CONFIG_COUNT="3",GIT_CONFIG_KEY_0="gc.auto",GIT_CONFIG_VALUE_0="0",GIT_CONFIG_KEY_1="maintenance.auto",GIT_CONFIG_VALUE_1="false",GIT_CONFIG_KEY_2="core.fsmonitor",GIT_CONFIG_VALUE_2="false"}',
     '--', 'Do it.',
   ]);
 });

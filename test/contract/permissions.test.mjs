@@ -13,7 +13,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { createRepo, createWorld, hasTmux, killTmux, tmux, uniqueSocket } from '../helpers.mjs';
 import { leadArgv, leadEnv } from '../../lib/codex.mjs';
-import { loadConfig } from '../../lib/config.mjs';
+import { DEFAULTS, loadConfig } from '../../lib/config.mjs';
 import { limitsOf, profileOf } from '../../lib/sandbox.mjs';
 import { lockedFiles, prepare, writableRoots } from '../../lib/worktree.mjs';
 import { callInScript, run as shell, say, startProvider, toolOutputs } from '../fixtures/fake-provider.mjs';
@@ -146,23 +146,31 @@ test('K13: what is denied can\'t be read, whatever way a command takes', needsCo
 
 test('K13: the built-in list closes every place it is for, and nothing that a lead needs', needsCodex, async (t) => {
   const desk = await lifelike(t);
-  const secrets = [ // two more, the logins of Claude, are in K2
+  const secrets = [ // the logins of Claude are in K2
     '.ssh/id_made_up', '.gnupg/private-keys-v1.d/key', '.aws/credentials', '.azure/token', '.kube/config', '.docker/config.json', '.config/tool/login', '.netrc', '.npmrc', '.pypirc', '.git-credentials',
+    '.oci/config', '.terraform.d/credentials.tfrc.json', '.android/debug.keystore', '.gradle/gradle.properties', '.m2/settings.xml', '.cargo/credentials', '.cargo/credentials.toml', '.gem/credentials',
+    '.composer/auth.json', '.cache/huggingface/token', '.cache/huggingface/stored_tokens', '.gemini/oauth_creds.json', '.local/share/opencode/auth.json',
     '.codex/auth.json', '.env', '.envrc', 'code/app/.env', 'code/other/.env', 'code/other/api/.env.production', '.local/share/keyrings/login', '.password-store/x.gpg',
     '.zsh_history', '.zsh_sessions/a.history', '.bash_history', '.local/share/fish/fish_history', '.python_history', '.node_repl_history', '.psql_history', '.mysql_history',
     'Library/Keychains/made-up.keychain-db', 'Library/Cookies/x', 'Library/Safari/History.db', '.mozilla/firefox/x/logins.json',
     ...['Arc', 'BraveSoftware', 'Chromium', 'Firefox', 'Google', 'Microsoft Edge', 'Vivaldi', 'com.operasoftware.Opera'].map((name) => `Library/Application Support/${name}/Default/Cookies`),
   ];
+  const isFor = (entry) => (file) => (entry.includes('*') ? path.matchesGlob(`~/${file}`, entry) : `~/${file}/`.startsWith(`${entry}/`));
+  assert.deepEqual(DEFAULTS.deny_read.filter((entry) => !entry.startsWith('~/.claude') && !secrets.some(isFor(entry))), [], 'each entry of the list has a file here');
   const own = path.relative(desk.home, desk.tree.dir);
-  const others = ['.config/git/ignore', 'code/app/README.md', 'code/other/main.c', '.tools/bin/tool', 'Library/Application Support/Something/x', `${own}/.env`, `${own}/deep/.env.local`, '.codex-soma/leads/a/tmp/x'];
+  const others = [
+    '.config/git/ignore', 'code/app/README.md', 'code/other/main.c', '.tools/bin/tool', 'Library/Application Support/Something/x', `${own}/.env`, `${own}/deep/.env.local`, '.codex-soma/leads/a/tmp/x',
+    '.m2/repository/x.jar', '.gradle/caches/x', '.cargo/registry/x', '.gem/ruby/x', '.composer/cache/x', '.cache/huggingface/hub/model', // next to a login that is closed
+  ];
   for (const file of [...secrets, ...others]) desk.put(file);
   const tools = {
     'git status': works('git status'), node: works('node -e 1'), zsh: works('zsh -lc "echo ok" 2>&1 | grep -qx ok'), bash: works('bash -lc "echo ok" 2>&1 | grep -qx ok'),
     ...(hasPython && { python: works('python3 -c ""') }),
   };
-  const files = (names) => Object.fromEntries(names.map((name) => [name, opens(`$HOME/${name}`)]));
-  const { said, stderr } = await desk.lead({}, { ...files(secrets), ...files(others), '.gitconfig': opens('$HOME/.gitconfig'), ...tools });
-  assert.deepEqual(said, { ...all(files(secrets), 'no'), ...all(files(others), 'yes'), '.gitconfig': 'yes', ...all(tools, 'yes') }, stderr);
+  const files = ['.gitconfig', ...others, ...secrets];
+  const { said, stderr } = await desk.lead({}, { readable: `${files.map((name) => `( exec 3< "$HOME/${name}" ) 2>/dev/null && echo "${name}"`).join('\n')}\ntrue`, ...tools });
+  assert.deepEqual(said.readable.split('\n'), ['.gitconfig', ...others], stderr);
+  assert.deepEqual({ ...said, readable: '' }, { ...all(tools, 'yes'), readable: '' }, stderr);
 });
 const hasPython = spawnSync('python3', ['-c', '']).status === 0;
 

@@ -170,20 +170,27 @@ test('a server that a lead left running ends with the lead, and what the operato
   assert.equal(operator.exitCode ?? operator.signalCode, null, 'somebody may be looking at the work');
 });
 
-test('what the operator has started in the worktree of a finished task is left alone, by kill and by `down --all`', needsTmux, async (t) => {
-  const fleet = createFleet(t, { leads: { a: [goodTurn('a')] } });
-  await fleet.enqueue('a');
+test('what the operator has started in the worktree of a task that is over or parked is left alone, by kill and by `down --all`', needsTmux, async (t) => {
+  const broke = [started, harness(), { usage: { input: 100_000_000, cached: 0, output: 0 } }, { sleep: 20_000 }];
+  const fleet = createFleet(t, { leads: { a: [goodTurn('a')], b: [broke] } });
+  await fleet.enqueue('a', 'b');
   await fleet.up();
   await fleet.until('a', 'done');
+  assert.equal((await fleet.until('b', 'parked')).reason, 'budget');
   await sleep(2100); // the start of a process is known to the second
-  // From a terminal that has been closed since, so it has no parent any more, like something that a lead has left behind.
-  spawn('/bin/sh', ['-c', 'nohup linger operator > /dev/null 2>&1 &'], { cwd: fleet.worktree('a'), env: fleet.world.env, stdio: 'ignore' });
-  const { pid } = await fleet.lingering('operator');
-  for (const args of [['kill', 'a'], ['down', '--all']]) {
+  const own = {};
+  for (const id of ['a', 'b']) {
+    // From a terminal that has been closed since, so it has no parent any more, like something that a lead has left behind.
+    spawn('/bin/sh', ['-c', `nohup linger operator-${id} > /dev/null 2>&1 &`], { cwd: fleet.worktree(id), env: fleet.world.env, stdio: 'ignore' });
+    own[id] = (await fleet.lingering(`operator-${id}`)).pid;
+  }
+  await sleep(2100); // so that a kill would come later than their start in any case
+  for (const args of [['kill', 'a'], ['kill', 'b'], ['down', '--all']]) {
     await fleet.cli(args, { expect: null, timeout: 60_000 });
     await sleep(1000);
-    assert.ok(isAlive(pid), args.join(' '));
+    assert.deepEqual(Object.keys(own).filter((id) => !isAlive(own[id])), [], args.join(' '));
   }
+  assert.equal(fleet.row('b').status, 'killed');
 });
 
 test('a program that has left the worktree ends with its lead as well', needsTmux, async (t) => {

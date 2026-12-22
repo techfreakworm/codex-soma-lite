@@ -17,7 +17,7 @@ import { composeDigest, writeDigest } from '../lib/digest.mjs';
 import { allEvents, appendEvent, clampPayload } from '../lib/events.mjs';
 import { getRow, readFleet, updateFleet } from '../lib/fleet.mjs';
 import { isAlive, pidStart, readJson, sameStart, withLock, writeJsonAtomic } from '../lib/fsutil.mjs';
-import { isStale, readLease } from '../lib/lease.mjs';
+import { isStale, readLease, release } from '../lib/lease.mjs';
 import { runOrch } from '../lib/orch-runner.mjs';
 import { SomaError, ensureTree, paths, resolveHome } from '../lib/paths.mjs';
 import { runLead } from '../lib/runner.mjs';
@@ -298,7 +298,7 @@ async function down(args) {
     return 0;
   }
   await stopOrch();
-  for (const { record } of working) process.kill(record.pid, 'SIGTERM'); // they interrupt codex and note that they were shut down
+  for (const { record } of working) if (lives(record)) try { process.kill(record.pid, 'SIGTERM'); } catch { /* it has just ended */ } // they interrupt codex and note that they were shut down
   const { stop_grace_s } = loadConfig(p.home).config;
   await until(() => working.every(({ record }) => !lives(record)), stop_grace_s + 10);
   for (const { session } of await tmux.list() ?? []) if (session.startsWith('lead-')) await tmux.kill(session);
@@ -313,7 +313,14 @@ function tellOrch(text) {
 
 async function stopOrch() {
   const { orch } = paths(homeOf());
-  if (!lives(recordOf(orch.runner))) return false;
+  if (!lives(recordOf(orch.runner))) {
+    // One that died has not given its lease back. The watchdog takes that for an accident, and would start it again.
+    const lease = readLease(homeOf());
+    if (lease?.kind !== 'headless') return false;
+    release(homeOf(), lease.holder_id);
+    await tmuxOf().kill('orch');
+    return true;
+  }
   writeFileSync(orch.stop, '');
   const gone = await until(() => !lives(recordOf(orch.runner)), loadConfig(homeOf()).config.stop_grace_s + 10);
   await tmuxOf().kill('orch');

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CLI, createRepo, createWorld, needsTmux, sleep, waitFor } from '../helpers.mjs';
@@ -271,6 +272,39 @@ test('up wants a codex it can start, and warns about one it does not know', need
   fs.writeFileSync(codex, '#!/bin/sh\necho "codex-cli 0.179.0"\n', { mode: 0o755 });
   const other = await s.cli('up');
   assert.deepEqual([other.code, /0\.179\.0.*tested with 0\.174/.test(other.err)], [0, true], other.err);
+});
+
+test('down --all stops every lead, also when one ends while it waits for the orchestrator', async (t) => {
+  const s = scene(t, { stop_grace_s: 1 });
+  await s.ok('enqueue', '--file', s.file('two.json', JSON.stringify(['a', 'b'].map((id) => ({ id, title: 'x', repo: 'app', brief: 'x' })))));
+  const runners = ['a', 'b'].map((id) => {
+    const child = spawn('sleep', ['60']);
+    t.after(() => child.kill('SIGKILL'));
+    s.set(id, { status: 'running', launched_at: Date.now() });
+    writeJsonAtomic(s.p.lead(id).runner, { pid: child.pid, start: pidStart(child.pid), phase: 'turn', beat: Date.now() });
+    return child;
+  });
+  writeJsonAtomic(s.p.orch.runner, { pid: process.pid, start: pidStart(process.pid) }); // this test plays the orchestrator
+  const down = s.cli('down', '--all');
+  await waitFor(() => fs.existsSync(s.p.orch.stop), { what: 'the orchestrator to be asked to stop' });
+  runners[0].kill('SIGKILL');
+  await sleep(200);
+  writeJsonAtomic(s.p.orch.runner, { pid: 4_000_000, start: 1 });
+  const { code, err } = await down;
+  assert.equal(code, 0, err);
+  await waitFor(() => runners[1].exitCode !== null || runners[1].signalCode !== null, { what: 'the other lead to be stopped' });
+});
+
+test('orch --stop also ends the claim of an orchestrator that is dead already', async (t) => {
+  const s = scene(t);
+  writeJsonAtomic(s.p.orch.runner, { pid: 4_000_000, start: 1, session: 'orch-1' });
+  const lease = { seq: 4, holder_id: 'orch-1', kind: 'headless', pid: 4_000_000, pid_start: 1, wake: null, heartbeat_at: Date.now() };
+  writeJsonAtomic(s.p.lease, lease);
+  await s.ok('orch', '--stop');
+  assert.ok(!fs.existsSync(s.p.lease), 'or the watchdog would start it again');
+  writeJsonAtomic(s.p.lease, { ...lease, kind: 'session', holder_id: 'someone', pid: null, pid_start: null });
+  await s.ok('orch', '--stop');
+  assert.ok(fs.existsSync(s.p.lease), 'the session of somebody else is left alone');
 });
 
 test('one tick by hand', async (t) => {

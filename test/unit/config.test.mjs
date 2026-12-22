@@ -60,17 +60,26 @@ test('a repo needs an absolute path; base branch and setup have defaults', () =>
 
 const app = (more) => ({ repos: { app: { path: '/abs/app', ...more } } });
 
-test('one constant decides whether internet can be switched on, and until then the settings say why', () => {
+test('one constant decides whether a lead can reach the web, and until then the settings say why', () => {
   const online = { path: '/abs/app', internet: true, hosts: ['docs.python.org'] };
-  const at = (internetReady, repos = { app: online }) => loadConfig(homeWith({ repos }), { internetReady }).config.repos.app.internet;
-  const why = "can't be on. Internet for leads is not available yet: it isn't proven that a lead with internet can't read Keychain passwords. See RUNBOOK.";
-  assert.throws(() => at(false), (e) => e.code === 'E_CONFIG_INVALID' && e.message.endsWith(`repos.app.internet ${why}`));
-  assert.throws(() => at(false, { app: online, web: online }), (e) => e.message.endsWith(`repos.app.internet and repos.web.internet ${why}`));
-  assert.equal(at(false, { app: { path: '/abs/app' } }), false, 'everybody else goes on');
-  assert.equal(at(true), true);
-  let byItself = true;
-  try { at(undefined); } catch { byItself = false; }
-  assert.equal(byItself, INTERNET_READY);
+  const search = { path: '/abs/app', web_search: true };
+  const at = (internetReady, repos) => loadConfig(homeWith({ repos }), { internetReady }).config.repos;
+  const refused = (repos, names) => assert.throws(() => at(false, repos), (e) => {
+    assert.deepEqual([e.code, e.problems], ['E_CONFIG_INVALID', [
+      `${names} can't be on. Internet and web search for leads are not available yet: it isn't proven that a lead can't read Keychain passwords, and either one could carry them out. See RUNBOOK.`,
+    ]]);
+    return true;
+  });
+  refused({ app: online }, 'repos.app.internet');
+  refused({ app: search }, 'repos.app.web_search');
+  refused({ app: { ...online, web_search: true }, web: search }, 'repos.app.internet, repos.app.web_search and repos.web.web_search');
+  assert.equal(at(false, { app: { path: '/abs/app' } }).app.home, 'open', 'everybody else goes on');
+  assert.deepEqual([at(true, { app: online }).app.internet, at(true, { app: search }).app.web_search], [true, true]);
+  for (const repo of [online, search]) {
+    let byItself = true;
+    try { at(undefined, { app: repo }); } catch { byItself = false; }
+    assert.equal(byItself, INTERNET_READY);
+  }
 });
 
 test('internet needs hosts, and hosts are names', () => {

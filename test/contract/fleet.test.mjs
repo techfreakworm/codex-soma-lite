@@ -214,6 +214,17 @@ test('K17: without internet a lead reaches nothing, not even this machine', need
   assert.deepEqual(worked(fleet, commands), []);
 });
 
+test('what the settings name in `env` reaches the shell of a lead', needs, async (t) => {
+  let script;
+  const fleet = realFleet(t, provider, { settings: { env: ['MADE_UP_SDK'] }, replies: (_, index) => script[index] });
+  Object.assign(fleet.world.env, { MADE_UP_SDK: '/opt/a folder/sdk', NOT_NAMED: 'x' });
+  script = [...begin, run('echo "${MADE_UP_SDK:-nothing} ${NOT_NAMED:-nothing}"'), commit('a'), done, say('finished')];
+  await fleet.enqueue({ id: 'a', verify_hint: 'test "$MADE_UP_SDK" = "/opt/a folder/sdk"' });
+  await fleet.up();
+  await fleet.until('a', 'done', LONG);
+  assert.match(fleet.outputs()[begin.length], /^\/opt\/a folder\/sdk nothing\n/);
+});
+
 for (const what of ['repository', 'state folder']) {
   test(`K18: a ${what} behind a symbolic link is as good as any other`, needs, async (t) => {
     const fleet = realFleet(t, provider, { replies: [...begin, commit('a'), done, say('finished')] });

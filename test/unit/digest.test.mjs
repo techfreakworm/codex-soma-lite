@@ -24,17 +24,18 @@ test('it says when a result is worth less than it looks', () => {
 
 test('whatever needs a person comes before what is still running', () => {
   const text = digest([
-    row('q', 'queued'), row('r', 'running'),
+    row('q', 'queued'), row('r', 'running'), row('w', 'waiting', { question: { id: 'q2', text: 'Which size?' } }),
     row('p', 'parked', { reason: 'needs-input', question: { id: 'q1', text: 'Which\ncolour?' } }),
     row('l', 'parked', { reason: 'usage-limit', parked_until: NOW + 3_600_000 }),
-    row('f', 'failed', { reason: 'checks failed twice', gate_result: { ...passed(), pass: false, reasons: ['There is no commit.', 'npm test failed.\nlong output'] } }),
+    row('f', 'failed', { reason: 'checks failed twice', gate_result: { ...passed(), pass: false, reasons: ['There is no commit.', `npm test failed.\n${'ok\n'.repeat(500)}2 tests failed\n`] } }),
     row('k', 'killed', { reason: 'stopped on request' }),
   ]);
-  assert.match(text, /\n1 failed, 1 killed, 2 parked, 1 running, 1 queued\n/);
-  assert.match(text, /\*\*p\*\* Title of p\n  - waits for an answer: Which colour\?/);
-  assert.match(text, /\*\*f\*\* Title of f\n  - failed: checks failed twice\n  - There is no commit\.\n  - npm test failed\.\n  - work so far is on `soma\/f`/);
+  assert.match(text, /\n1 failed, 1 killed, 2 parked, 1 waiting, 1 running, 1 queued\n/);
+  assert.match(text, /\*\*p\*\* Title of p\n  - waits for an answer \(`codex-soma answer p`\): Which colour\?/);
+  assert.match(text, /\*\*f\*\* Title of f\n  - failed: checks failed twice\n  - There is no commit\.\n  - npm test failed\. ok .{0,200} … .{0,300}2 tests failed\n  - work so far is on `soma\/f`/);
   assert.match(text, /\*\*l\*\* Title of l\n  - continues by itself at 17:40/);
   assert.ok(text.indexOf('## Needs you') < text.indexOf('## Under way'));
+  assert.ok(text.indexOf('**w**') < text.indexOf('## Under way'), 'somebody has to answer it');
   assert.ok(text.indexOf('**l**') > text.indexOf('## Under way'), 'a usage limit passes without help');
 });
 

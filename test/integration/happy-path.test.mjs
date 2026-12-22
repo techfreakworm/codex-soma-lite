@@ -121,7 +121,11 @@ function checkProfile({ soma, ...others }, { gitdir, common, fleet }) {
   const denied = names('deny');
   for (const keys of ['~/.ssh', '~/.aws', '~/.config', '~/.codex', '~/.claude*', '~/.netrc', '~/.npmrc', '~/.gnupg', '~/Library/Keychains']) assert.ok(denied.includes(keys), keys);
   assert.ok(denied.some((name) => name.startsWith(fleet.world.home)), 'the marker with which every lead\'s sandbox is tried');
-  assert.deepEqual(names('read').sort(), [':slash_tmp', '~/.config/git'], 'git ends when it can\'t read its settings');
+  assert.deepEqual(names('read').sort(), [
+    ':slash_tmp',
+    '~/.config/git', '~/.gitconfig', `${fleet.world.userHome}/.gitconfig`, // git ends when it can't read its settings
+    ...['commondir', 'config.worktree', 'gitdir'].map((name) => `${gitdir}/${name}`), // where git looks for them, locked by name as well
+  ].sort());
 }
 
 test('codex is started exactly as docs/plan.md §4.1 and §4.5 say', needsTmux, async (t) => {
@@ -218,7 +222,7 @@ test('codex is started exactly as docs/plan.md §4.1 and §4.5 say', needsTmux, 
     assert.ok(trial.at < start.at && trial.run.includes('~/.ssh'), 'before the first turn, the runner tries whether the keys are really out of reach');
     assert.deepEqual([verify.profile, verify.cwd, verify.run.slice(0, 2)], ['soma', worktree, ['/bin/sh', '-c']]);
     const [lead, own] = [start.config.permissions.soma.filesystem, verify.config.permissions.soma.filesystem];
-    assert.deepEqual(own, Object.fromEntries(Object.entries(lead).filter(([, access]) => access !== 'write')), 'it reads what the lead reads, and writes only in the worktree');
+    assert.deepEqual(own, Object.fromEntries(Object.entries(lead).filter(([name]) => !name.startsWith(common))), 'it reads what the lead reads, and writes only in the worktree');
     assert.ok(verify.argv.at(-1).endsWith('test -f "a.txt" && echo \'it is there\''), verify.argv.at(-1));
     assert.equal(verify.tmpdir, tmp);
   });

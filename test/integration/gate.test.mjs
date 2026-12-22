@@ -1,4 +1,4 @@
-// The completion gate: four checks, one fix round, then it is over. docs/plan.md §4.5.
+// The completion gate: five checks, one fix round, then it is over. docs/plan.md §4.5.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -65,6 +65,54 @@ for (const [name, turns, expected] of [
     await fleet.toast(/\ba failed/);
   });
 }
+
+for (const [kind, link, second, outcome] of [
+  // What the gate tells the lead to do.
+  ['a link of git', 'echo "ref: refs/heads/feature" > "$refs/soma/a"', [{ sh: 'git update-ref --no-deref refs/heads/soma/a "$(git rev-parse HEAD)"' }, completed()], 'done'],
+  // With this one codex starts no command for the lead any more, so there is nothing it could do (contract test K18).
+  ['a symbolic link', 'ln -sf ../feature "$refs/soma/a"', [completed()], 'failed'],
+]) {
+  test(`a branch that is only ${kind} to another one fails the gate, and the other one stays as it was`, needsTmux, async (t) => {
+    const fleet = createFleet(t, {
+      repo: { sign: true },
+      leads: {
+        a: [
+          [started, harness(), { sh: `refs=$(git rev-parse --path-format=absolute --git-common-dir)/refs/heads; git reset -q --hard feature && ${link}` }, completed()],
+          second,
+        ],
+      },
+    });
+    const { git, head } = fleet.repo;
+    const theirs = git('commit-tree', `${head}^{tree}`, '-p', head, '-m', 'feat: by the operator'); // unsigned, so there is something to sign
+    git('branch', 'feature', theirs);
+    await fleet.enqueue('a');
+    await fleet.up();
+    const { payload } = await fleet.event('GATE_FAILED', 'a');
+    assert.equal(payload.reasons.length, 1, payload.reasons.join(' | '));
+    assert.match(payload.reasons[0], /soma\/a.*\blink\b/);
+    assert.equal(git('rev-parse', 'feature'), theirs);
+    await fleet.until('a', outcome);
+    if (outcome === 'done') assert.equal(git('log', '-1', '--format=%G? %s', 'soma/a'), 'G feat: by the operator');
+    assert.equal(git('rev-parse', 'feature'), theirs, 'only the branch of the lead may move to a signed commit');
+  });
+}
+
+test('work that git can\'t sign is done all the same, and everybody is told', needsTmux, async (t) => {
+  const HEAD = 'git rev-parse HEAD';
+  const fleet = createFleet(t, { repo: { sign: true }, leads: { a: [[started, harness(), change('a'), completed(), { sh: HEAD }]] } });
+  fs.rmSync(fleet.repo.signingKey);
+  await fleet.enqueue({ id: 'a', verify_hint: 'test -f a.txt' });
+  await fleet.up();
+  await fleet.until('a', 'done');
+  const [{ output }] = fleet.codex.log('shell').filter(({ command }) => command === HEAD);
+  const { payload } = await fleet.event('WRITEBACK_OK', 'a');
+  assert.deepEqual([payload.signed, payload.head, fleet.repo.git('rev-parse', 'soma/a')], [false, output.trim(), output.trim()], 'the work is as the lead left it');
+  const told = { status: (await fleet.cli(['status'])).stdout, digest: (await fleet.cli(['digest'])).stdout, notification: await fleet.toast(/soma\/a/) };
+  for (const [where, text] of Object.entries(told)) {
+    assert.match(text, /not signed/i, where);
+    t.diagnostic(`${where}: ${text.split('\n').find((line) => /not signed/i.test(line)).trim()}`);
+  }
+});
 
 test('a verify command that hangs is a failure, and nothing of it survives', needsTmux, async (t) => {
   const fleet = createFleet(t, {

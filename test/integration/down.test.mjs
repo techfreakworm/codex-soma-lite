@@ -70,7 +70,7 @@ test('while leads work, wait, and have programs in the background, also one that
   assert.equal(fleet.events('LEAD_DEAD').length, 0, 'none of them died');
 });
 
-for (const [what, file] of [['settings are', 'codex-soma.json']]) {
+for (const [what, file] of [['settings are', 'codex-soma.json'], ['list of tasks is', 'state/fleet.json']]) {
   test(`also when the ${what} damaged: that may be why somebody wants to stop it all`, needsTmux, async (t) => {
     const fleet = createFleet(t, { trouble: true, leads: { a: [[started, harness(), { sh: 'linger here' }], [change('a'), completed()]] } });
     await fleet.enqueue('a');

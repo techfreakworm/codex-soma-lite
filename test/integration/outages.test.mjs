@@ -78,6 +78,34 @@ test('and so is one that ended because nothing could be written for half a minut
   await hearsLater(fleet, 'are you there?');
 });
 
+test('codex never goes on without the runner of the orchestrator either', { ...needsTmux, concurrency: 2 }, async (t) => {
+  const damages = {
+    'its lease is damaged': (fleet) => {
+      fs.writeFileSync(fleet.file('state/orch.lease'), '{"holder_id":');
+      return () => {};
+    },
+    'nothing can be written for it, as on a full disk': (fleet) => {
+      fs.chmodSync(fleet.file('orch'), 0o500);
+      return () => fs.chmodSync(fleet.file('orch'), 0o700);
+    },
+  };
+  await Promise.all(Object.entries(damages).map(([what, damage]) => t.test(what, async (t2) => {
+    const fleet = createFleet(t2, { trouble: true, leads: { orch: [[inbox, { sh: 'linger here' }], { repeat: [inbox] }] } });
+    await fleet.up();
+    await fleet.cli(['orch', 'watch the fleet']);
+    await fleet.lingering('here');
+    const { pid } = orchRunner(fleet);
+    const repair = damage(fleet);
+    try {
+      await sleep(6000);
+      const left = fleet.processes(/linger here/).map(({ command }) => command.slice(0, 120));
+      assert.ok(isAlive(pid) || left.length === 0, `its runner is gone, and this goes on:\n${left.join('\n')}`);
+    } finally {
+      repair();
+    }
+  })));
+});
+
 test('the budget of the orchestrator also counts on a new thread, after the old one was lost', needsTmux, async (t) => {
   const spend = (input) => ({ usage: { input, cached: 0, output: 0 } });
   const fleet = createFleet(t, {

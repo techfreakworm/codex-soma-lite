@@ -112,7 +112,7 @@ test('the steps of the RUNBOOK remove everything, except work that is nowhere el
 
   await fleet.cli(['down', '--all'], { timeout: 60_000 });
   for (const id of ['works', 'waits', 'queued']) await fleet.cli(['kill', id]);
-  for (const id of ['finished', 'works', 'waits']) await fleet.cli(['clean', id]); // the queued one has never started, so there is nothing of it
+  for (const id of ['finished', 'works', 'waits', 'queued']) await fleet.cli(['clean', id]); // the last one has never started, and that is no error
   const file = `${fleet.worktree('unsaved')}/hours-of-work.txt`;
   const refused = await fleet.cli(['clean', 'unsaved'], { expect: 3 });
   for (const lost of [/hours-of-work\.txt/, /notes\b/]) assert.match(refused.stderr, lost, 'it names what would be lost');
@@ -184,6 +184,43 @@ test('a gate that was interrupted runs again', needsTmux, async (t) => {
   await fleet.until('a', 'done', { timeout: 60_000 });
   assert.equal(fleet.events('GATE_FAILED').length, 0, 'being interrupted is not the lead\'s failure');
   assert.equal(fleet.codex.invocations({ lead: 'a' }).length, 1);
+});
+
+test('codex never goes on without the runner that watches its budget, whatever is damaged', { ...needsTmux, concurrency: 4 }, async (t) => {
+  const list = 'state/fleet.json';
+  const rewrite = (change) => (fleet) => {
+    const whole = fs.readFileSync(fleet.file(list));
+    fs.writeFileSync(fleet.file(list), change(whole));
+    return () => fs.writeFileSync(fleet.file(list), whole);
+  };
+  const damages = {
+    'the list of tasks is damaged': rewrite((whole) => whole.subarray(0, 25)),
+    'the list of tasks is an old one, without this lead': rewrite(() => '{"version":1,"tasks":[]}'),
+    'the list of tasks is gone': (fleet) => {
+      fs.renameSync(fleet.file(list), fleet.file('list'));
+      return () => fs.renameSync(fleet.file('list'), fleet.file(list));
+    },
+    'nothing can be written for the lead, as on a full disk': (fleet) => {
+      fs.chmodSync(fleet.file('leads/a'), 0o500);
+      return () => fs.chmodSync(fleet.file('leads/a'), 0o700);
+    },
+  };
+  await Promise.all(Object.entries(damages).map(([what, damage]) => t.test(what, async (t2) => {
+    const fleet = createFleet(t2, { trouble: true, leads: { a: [[started, harness(), { sh: 'linger here' }], [change('a'), completed()]] } });
+    await fleet.enqueue('a');
+    await fleet.up();
+    await fleet.lingering('here');
+    const { pid } = fleet.runner('a');
+    const repair = damage(fleet);
+    try {
+      await sleep(6000); // stop_grace_s is 2 here, and the watchdog can't help
+      const left = fleet.processes(/linger here| exec .*--json/).map(({ command }) => command.slice(0, 120));
+      assert.ok(isAlive(pid) || left.length === 0, `its runner is gone, and these go on:\n${left.join('\n')}`);
+    } finally {
+      repair();
+    }
+    if (!isAlive(pid)) await fleet.until('a', 'done', { timeout: 60_000 }); // on its thread, once everything is there again
+  })));
 });
 
 test('a damaged checkpoint stops the watchdog from acting, and is left as it is', needsTmux, async (t) => {

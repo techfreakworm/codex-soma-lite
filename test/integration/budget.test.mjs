@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { needsTmux, sleep, waitFor } from '../helpers.mjs';
+import { isAlive, needsTmux, sleep, waitFor } from '../helpers.mjs';
 import { change, completed, createFleet, harness, readNdjson, report, started } from './support.mjs';
 
 const only = (caps) => ({ budgets: { standard: { tokens: 0, requests: 0, active_minutes: 0, ...caps } } });
@@ -111,6 +111,38 @@ test('a codex that ignores SIGINT is killed after stop_grace_s, and so is what i
   assert.deepEqual(fleet.processes(/ exec |linger/), [], 'all gone before the row says so');
   assert.equal(fleet.codex.log('ignored').length, 1, 'it was asked first');
   assert.equal(fleet.codex.log('end').length, 0);
+});
+
+test('the cap holds, whatever is damaged while a lead works', { ...needsTmux, concurrency: 4 }, async (t) => {
+  const readOnly = (dir) => (fleet) => {
+    fs.chmodSync(fleet.file(dir), 0o500);
+    return () => fs.chmodSync(fleet.file(dir), 0o700);
+  };
+  const damages = {
+    'the settings are gone': (fleet) => { fs.rmSync(fleet.file('codex-soma.json')); return () => {}; },
+    'its usage is damaged': (fleet) => { fs.writeFileSync(fleet.file('leads/a/usage.json'), '{"est_tok'); return () => {}; },
+    'no event can be written': readOnly('events'),
+    'nothing can be written in state/': readOnly('state'),
+  };
+  await Promise.all(Object.entries(damages).map(([what, damage]) => t.test(what, async (t2) => {
+    const fleet = createFleet(t2, {
+      trouble: true, config: { budgets: { standard: { tokens: 10_000, requests: 0, active_minutes: 0 } } },
+      leads: { a: [[started, harness(), { sh: 'linger here > /dev/null 2>&1 &' }, { hold: 'damaged' }, { usage: { input: 50_000, cached: 0, output: 0 } }, { sh: 'linger spending' }]] },
+    });
+    await fleet.enqueue('a');
+    await fleet.up();
+    await fleet.lingering('here');
+    const { pid } = fleet.runner('a');
+    const repair = damage(fleet);
+    try {
+      await sleep(1500);
+      assert.ok(isAlive(pid) && fleet.processes(/ exec .*--json/).length > 0, 'the damage alone changes nothing');
+      fleet.codex.release('damaged');
+      await fleet.ended(/ exec .*--json|linger/);
+    } finally {
+      repair();
+    }
+  })));
 });
 
 test('without a rollout the meter uses what codex says at the end of a turn, and reports that once', needsTmux, async (t) => {

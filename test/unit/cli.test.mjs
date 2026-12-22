@@ -66,6 +66,7 @@ test('init --register adds the bus to codex and shows what changed', async (t) =
   const out = await s.ok('init', '--register');
   assert.match(out, /\+ \[mcp_servers\.codex_soma\]\n\+ mcp_servers\.codex_soma\.env_vars = \["TMUX","TMUX_PANE"\]/);
   assert.ok(!out.includes('model = "x"'), 'only what changed');
+  assert.match(await s.ok('init', '--register'), /config\.toml had all of it already/);
   const add = fs.readFileSync(path.join(s.w.dir, 'codex-calls'), 'utf8').split('\n').map((l) => l && JSON.parse(l)).find((a) => a[0] === 'mcp');
   assert.deepEqual(add.slice(0, 7), ['mcp', 'add', 'codex_soma', '--env', `CODEX_SOMA_HOME=${s.w.home}`, '--env', `CODEX_SOMA_TMUX_SOCKET=${s.w.socket}`]);
 });
@@ -134,6 +135,28 @@ test('kill comes back when the lead has stopped, so that a resume can follow', a
   await s.ok('resume', 'a');
 });
 
+test('what would be lost or misunderstood is refused with a way out', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  for (const command of ['tell', 'orch']) {
+    const long = await s.cli(command, 'x'.repeat(2001));
+    assert.deepEqual([long.code, /at most 2000 characters.*file/.test(long.err)], [1, true], long.err);
+  }
+  assert.ok(!fs.existsSync(s.p.stream('fleet')), 'half an instruction is worse than none');
+  assert.match((await s.cli('send', 'a', '-x')).err, /'--'/);
+  for (const name of ['orch', 'watchdog']) {
+    const { code, err } = await s.cli('peek', name);
+    assert.deepEqual([code, /not running/.test(err)], [3, true], err);
+  }
+});
+
+test('an instruction reaches whoever holds the fleet', async (t) => {
+  const s = scene(t);
+  assert.match(await s.ok('tell', 'one'), /nobody.*codex-soma orch/i);
+  writeJsonAtomic(s.p.lease, { seq: 4, holder_id: 'someone', kind: 'session', pid: null, pid_start: null, wake: null, heartbeat_at: Date.now() });
+  assert.match(await s.ok('tell', 'two'), /passed on to the session/);
+});
+
 test('events and digest read without marking anything as read', async (t) => {
   const s = scene(t);
   await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
@@ -189,6 +212,18 @@ test('up starts one watchdog, down ends it, and the leads are left alone', needs
   assert.match(await s.ok('down'), /unwatched/);
   assert.deepEqual((await tmux.list()).map(({ session }) => session), ['lead-a']);
   assert.match(await s.ok('status'), /watchdog +not running/);
+});
+
+test('up wants a codex it can start, and warns about one it does not know', needsTmux, async (t) => {
+  const s = scene(t, { tick_ms: 50 });
+  const codex = path.join(s.w.bin, 'codex');
+  fs.writeFileSync(codex, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const none = await s.cli('up');
+  assert.deepEqual([none.code, /codex/.test(none.err)], [2, true], none.err);
+  assert.deepEqual(await createTmux({ socket: s.w.socket }).list(), [], 'nothing was started');
+  fs.writeFileSync(codex, '#!/bin/sh\necho "codex-cli 0.179.0"\n', { mode: 0o755 });
+  const other = await s.cli('up');
+  assert.deepEqual([other.code, /0\.179\.0.*tested with 0\.174/.test(other.err)], [0, true], other.err);
 });
 
 test('one tick by hand', async (t) => {

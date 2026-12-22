@@ -14,7 +14,7 @@ import { createControls } from '../lib/bus.mjs';
 import { plain, run } from '../lib/codex.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { composeDigest, writeDigest } from '../lib/digest.mjs';
-import { allEvents, appendEvent } from '../lib/events.mjs';
+import { allEvents, appendEvent, clampPayload } from '../lib/events.mjs';
 import { readFleet } from '../lib/fleet.mjs';
 import { isAlive, pidStart, readJson, sameStart, withLock, writeJsonAtomic } from '../lib/fsutil.mjs';
 import { isStale, readLease } from '../lib/lease.mjs';
@@ -100,6 +100,13 @@ const lives = (record) => {
   return start !== null && sameStart(start, record.start);
 };
 const recordOf = (file) => readJson(file, { missing: null });
+const codexVersion = async () => (await run('codex', ['--version'])).stdout.match(/\d+\.\d+\.\d+\S*/)?.[0] ?? null;
+
+/** The lease, if whoever holds it still shows signs of life. */
+function holder(home) {
+  const lease = readLease(home);
+  return lease && !isStale(lease, undefined, { staleMs: loadConfig(home).config.lease_stale_s * 1000 }) ? lease : null;
+}
 
 async function until(check, seconds) {
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await delay(50)) if (await check()) return true;
@@ -148,15 +155,16 @@ function writeCodexConfig(edits) {
 
 async function registerBus() {
   const file = join(codexHome(), 'config.toml');
-  const lines = () => (existsSync(file) ? readFileSync(file, 'utf8').split('\n') : []);
-  const before = new Set(lines());
+  const lines = () => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter((line) => line.trim() !== '') : []);
+  const before = lines();
   const added = await run('codex', ['mcp', 'add', 'codex_soma', '--env', `CODEX_SOMA_HOME=${homeOf()}`, '--env', `CODEX_SOMA_TMUX_SOCKET=${socketOf()}`, '--', process.execPath, BUS]);
   if (added.code !== 0) throw new SomaError('E_CODEX', `codex mcp add failed: ${added.stderr.trim()}`);
   // `codex mcp add` can't express these. Without TMUX_PANE the bus never learns which pane it could wake.
   const edit = (key, value) => ({ keyPath: `mcp_servers.codex_soma.${key}`, value, mergeStrategy: 'replace' });
   await writeCodexConfig([edit('env_vars', ['TMUX', 'TMUX_PANE']), edit('tool_timeout_sec', 120)]);
-  say(`changed ${file}:`);
-  for (const line of lines()) if (line !== '' && !before.has(line)) say(`+ ${line}`);
+  const after = lines();
+  const changes = [...before.filter((line) => !after.includes(line)).map((line) => `- ${line}`), ...after.filter((line) => !before.includes(line)).map((line) => `+ ${line}`)];
+  say(changes.length > 0 ? `changed ${file}:\n${changes.join('\n')}` : `${file} had all of it already`);
   say('Undo it with: codex mcp remove codex_soma');
   say('Start interactive orchestrators with "codex --no-daemon", or the watchdog cannot wake them.');
   return 0;
@@ -169,7 +177,7 @@ async function doctor(args) {
   const major = Number(process.versions.node.split('.')[0]);
   add(major >= 24 ? 'ok' : 'FAIL', 'node', `${process.versions.node}${major >= 24 ? '' : ', but 24 or later is needed'}`);
 
-  const version = (await run('codex', ['--version'])).stdout.match(/\d+\.\d+\.\d+\S*/)?.[0];
+  const version = await codexVersion();
   if (!version) add('FAIL', 'codex', 'not found on PATH');
   else if (version.startsWith(TESTED_CODEX)) add('ok', 'codex', version);
   else add('warn', 'codex', `${version}, but this was tested with ${TESTED_CODEX}x. Run "npm run test:contract" before you trust it with work`);
@@ -241,6 +249,9 @@ async function up(args) {
     say('the watchdog is already running');
     return 0;
   }
+  const version = await codexVersion();
+  if (!version) throw new SomaError('E_CODEX', 'codex can\'t be started. "codex-soma doctor" shows what is missing');
+  if (!version.startsWith(TESTED_CODEX)) warn(`warning: this is Codex ${version}, but the fleet was only tested with ${TESTED_CODEX}x`);
   const largest = Math.max(...Object.values(config.budgets).map(({ tokens }) => tokens));
   const open = readFleet(p.home).tasks.filter(({ status }) => !['done', 'failed', 'killed'].includes(status)).length;
   say(`${open} task${open === 1 ? '' : 's'} to do, at most ${config.max_leads} at a time. Each can use up to ${millions(largest)} tokens and the orchestrator ${millions(config.orch.tokens)}, so ${millions(open * largest + config.orch.tokens)} at the very most.`);
@@ -276,7 +287,10 @@ async function down(args) {
   return 0;
 }
 
-const tellOrch = (text) => appendEvent(homeOf(), 'fleet', { type: 'TELL', payload: { text } });
+function tellOrch(text) {
+  if (clampPayload('TELL', { text }).clamped) throw usage('an instruction can have at most 2000 characters. Put the rest into a file and name that file');
+  appendEvent(homeOf(), 'fleet', { type: 'TELL', payload: { text } });
+}
 
 async function stopOrch() {
   const { orch } = paths(homeOf());
@@ -302,9 +316,8 @@ async function orch(args) {
     say('passed on to the running orchestrator');
     return 0;
   }
-  const lease = readLease(p.home);
-  const mine = recordOf(p.orch.runner)?.session;
-  if (lease && lease.holder_id !== mine && !force && !isStale(lease, undefined, { staleMs: loadConfig(p.home).config.lease_stale_s * 1000 })) {
+  const lease = holder(p.home);
+  if (lease && lease.holder_id !== recordOf(p.orch.runner)?.session && !force) {
     throw new SomaError('E_NOT_HOLDER', `the fleet is held by ${lease.holder_id} (${lease.kind}). Take it over with --force`);
   }
   if (instruction) tellOrch(instruction);
@@ -318,7 +331,9 @@ async function orch(args) {
 
 function tell(args) {
   tellOrch(read(args, ['message']).message);
-  say(lives(recordOf(paths(homeOf()).orch.runner)) ? 'passed on' : 'noted. No headless orchestrator is running; start one with: codex-soma orch');
+  const lease = holder(homeOf());
+  if (!lease) say('noted, but nobody holds the fleet right now. Start an orchestrator with: codex-soma orch');
+  else say(lease.kind === 'session' ? 'passed on to the session that holds the fleet' : 'passed on to the running orchestrator');
   return 0;
 }
 
@@ -451,6 +466,9 @@ async function peek(args) {
   const { ID, lines } = read(args, ['ID'], { lines: TEXT });
   const n = wholeNumber(lines, 'lines') ?? 60;
   const screen = await tmuxOf().capture(sessionOf(ID), n);
+  if (screen === null && sessionOf(ID) === ID) {
+    throw new SomaError('E_BAD_STATE', `the ${ID === 'orch' ? 'orchestrator' : ID} is not running. What it printed before is in ${paths(homeOf()).log(ID)}`);
+  }
   const text = screen ?? controls().transcript({ lead: ID, lines: Math.min(n, 400) }).text;
   const dense = text.trimEnd().replace(/\n([ \t]*\n){2,}/g, '\n\n'); // a screen that is not full is mostly blank
   say(dense.split('\n').slice(-n).join('\n'));
@@ -571,7 +589,7 @@ async function main([name = 'help', ...args]) {
     return await command(args);
   } catch (e) {
     if (e.code?.startsWith?.('ERR_PARSE_ARGS')) {
-      warn(`${e.message.split('. ')[0]}. See codex-soma help`);
+      warn(`${e.message}. See codex-soma help`);
       return 1;
     }
     if (!(e instanceof SomaError)) {

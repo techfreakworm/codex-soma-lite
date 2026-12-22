@@ -717,6 +717,10 @@ What the contract tests assert (each was seen by hand while checking this plan, 
 | K9 | a second process on a live thread is refused |
 | K10 | Codex adds nothing to `config.toml` |
 | K11 | every tool call carries the caller's `thread_id` |
+| K12 to K16 | what our permission profile closes and keeps open, on a real start and resume: the table in §7 |
+| K17 | without internet a lead reaches nothing, not even this machine; the launch line for internet reaches the listed hosts, and only to fetch |
+| K18 | a repository or a state folder behind a link works, and a link that a lead leaves in the git folder leads nowhere |
+| K19 | a closed lead gets its work done and reads nothing else |
 
 ---
 
@@ -770,16 +774,4 @@ Stop after S0 if anything in it fails.
 | U6 | cost and behaviour of gpt-6.3-astra at high | first real task; watch `usage.json` |
 | U7 | two leads in parallel on one account | S1 |
 | U8 | `init --register` against a real `config.toml` | operator opt-in; proven only in a scratch home |
-
----
-
-## 12. File ownership for the build
-
-| owner | files |
-|---|---|
-| core | `lib/{paths,config,fsutil,events,fleet,backlog,lease,harness,usage,bus,mailbox}.mjs`, `bin/codex-soma-bus.mjs`, `test/unit/<those>.test.mjs` |
-| runtime | `lib/{codex,sandbox,worktree,tmux,agent,runner,orch-runner,watchdog,verify,notify,digest}.mjs`, `bin/codex-soma.mjs`, `package.json`, `README.md`, `RUNBOOK.md`, `test/unit/<those>.test.mjs` |
-| the test author | `test/helpers.mjs`, `test/fixtures/` (both fakes), `test/integration/`, `test/contract/` |
-| the core author | `prompts/`, `test/unit/prompts.test.mjs` |
-
-Nobody edits another owner's files. A change to a signature in §8 goes through the lead first.
+| U9 | whether a lead can read a stored login from the macOS keychain | a test on a real keychain; until then internet and web search are refused |

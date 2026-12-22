@@ -64,7 +64,7 @@ the lead gets one more round with the exact reasons. If you do want such lines i
 
 If your git signs commits (`commit.gpgsign`), the commits of a lead are signed after these checks, with your key and
 nothing else changed. A lead can't read that key. If signing fails, for example because the key asks for a password, the
-task is done all the same, and the digest says "not signed" and why.
+task is done all the same, and the digest, `status` and the notification say "NOT SIGNED" and why.
 
 ## When something needs you
 
@@ -78,6 +78,7 @@ task is done all the same, and the digest says "not signed" and why.
 | `parked`, usage limit | Your Codex account hit its limit | Nothing. It goes on after the reset |
 | `failed`, the lead reported: … | It says why it can't finish | Remove the cause, then `codex-soma resume ID "what changed"` |
 | `failed`, checks failed twice | `codex-soma digest` shows the reasons. The work is on the branch | `resume` it with advice, which gives it two new rounds, or finish it by hand |
+| `failed`, the checks could not be run | Three tries failed, some minutes apart. `codex-soma events` says why | `codex-soma doctor`, then `resume`. The work is on the branch |
 | `failed`, setup: branch-exists | `soma/<id>` is already in your repository | Delete or rename that branch and `resume`, or queue the task under a new id |
 | `failed`, setup: base-missing | The base branch doesn't exist locally | Create it, then `resume` |
 | `failed`, setup: exit, timeout or dirty-tree | Your `setup` command failed, took too long or changed files that git tracks. Its output is in `logs/<id>.setup.log` | Fix the command in the settings, then `resume`. `npm ci` keeps the tree clean, `npm install` may not |
@@ -92,7 +93,8 @@ task is done all the same, and the digest says "not signed" and why.
 Files are relative to `~/.codex-soma`. `resume` always continues the same conversation in the same worktree.
 
 To steer a lead that is working: `codex-soma send ID "…"`. It hears you with its next report or its next turn, not in the
-middle of a command. If the message comes while its finished work is being checked, it goes back to work. To stop it: `codex-soma kill ID "why"`. Its branch and worktree stay.
+middle of a command. If the message comes while its finished work is being checked, it goes back to work. To stop it:
+`codex-soma kill ID "why"`. Its branch and worktree stay.
 
 A text that starts with a dash needs `--` before it: `codex-soma answer ID -- "-1 is fine"`.
 
@@ -132,7 +134,8 @@ for this, because it runs git inside the worktree. A failed or killed task can't
 ## The orchestrator
 
 **Headless** (`codex-soma orch`) is the simple choice. It runs only when something happens. It can read files, but change
-nothing except through the fleet's own tools. `codex-soma attach orch` shows what it is doing, and `codex-soma orch --stop` ends it.
+nothing except through the fleet's own tools. `codex-soma attach orch` shows what it is doing, and `codex-soma orch --stop`
+ends it.
 
 It has a budget of its own, `orch.tokens` in the settings (3 million by default). When that is used up it stops answering
 and you get a notification. Raise the number, and it goes on by itself. Or let it start over with an empty memory:
@@ -154,8 +157,8 @@ over. A session that has been silent for ten minutes can be replaced without it.
 
 ## Settings
 
-`~/.codex-soma/codex-soma.json` holds only what you want to change. It is read again every few seconds; a lead that is
-already running picks up a new model, budget or `setup` at its next start.
+`~/.codex-soma/codex-soma.json` holds only what you want to change. It is read again every few seconds. A lead that is
+already running picks up a new model or budget at its next start. A new `setup` only counts for leads that haven't started.
 
 ```json
 {
@@ -208,15 +211,15 @@ A page or a package can contain instructions for the model. That is why keys and
 ### What leads can't read
 
 There is a built-in list: ssh, gpg and cloud keys, `~/.config` (except git's settings), `~/.npmrc`, `~/.netrc`, the logins
-of Codex and Claude, keychains, browser data, shell histories, and the `.env` files of other projects. Add your own, as paths or patterns:
+of Codex and Claude, keychains, browser data, shell histories, and the `.env` files of other projects. Add your own, as
+paths or patterns:
 
 ```json
 "deny_read": ["~/work/contracts", "~/**/*.pem"]
 ```
 
 A pattern also closes files in the leads' own worktrees, for example `~/**/.env`. `codex-soma doctor` tries whether the
-list holds. `"deny_read": false` switches it off, and then leads can read whatever
-you can.
+list holds. `"deny_read": false` switches it off, and then leads can read whatever you can.
 
 ## Updating Codex
 

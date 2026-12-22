@@ -754,14 +754,18 @@ test('soma_resume puts a stopped lead back in the queue, with a note', async () 
 });
 
 test('a lead whose worktree was cleaned away can neither go on nor read anything', async () => {
-  const home = newHome({ a: 'failed', b: 'failed' });
+  const home = newHome({ a: 'failed', b: 'failed', c: 'failed' });
   const { tool, no } = await holder(home);
-  updateFleet(home, (fleet) => { getRow(fleet, 'a').thread_id = '019bfc3e-0000-7000-8000-000000000001'; });
+  updateFleet(home, (fleet) => {
+    Object.assign(getRow(fleet, 'a'), { thread_id: '019bfc3e-0000-7000-8000-000000000001', worktree: null });
+    Object.assign(getRow(fleet, 'c'), { thread_id: '019bfc3e-0000-7000-8000-000000000003', worktree: '/w/c' });
+  });
   for (const [name, args] of [['soma_resume', { note: 'x' }], ['soma_send', { message: 'x' }]]) {
     assert.match(await no('BAD_STATE', name, { lead: 'a', ...args }), /worktree of a was cleaned away.*new task/, name);
   }
   assert.deepEqual([getRow(readFleet(home), 'a').status, pending(home, 'a')], ['failed', []]);
   assert.equal((await tool('soma_resume', { lead: 'b' })).status, 'queued', 'one that never had a turn has nothing to lose and starts afresh');
+  assert.equal((await tool('soma_resume', { lead: 'c' })).status, 'queued', 'one that still has everything goes on');
 });
 
 test('a lead that spent its budget needs a larger one before it can go on', async () => {

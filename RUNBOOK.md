@@ -88,6 +88,8 @@ Files are relative to `~/.codex-soma`. `resume` always continues the same conver
 To steer a lead that is working: `codex-soma send ID "…"`. It hears you with its next report or its next turn, not in the
 middle of a command. To stop it: `codex-soma kill ID "why"`. Its branch and worktree stay.
 
+A text that starts with a dash needs `--` before it: `codex-soma answer ID -- "-1 is fine"`.
+
 To hold back new leads without touching the running ones: `codex-soma queue pause`, later `codex-soma queue resume`.
 
 ## Taking the results
@@ -126,7 +128,8 @@ and you get a notification. Raise the number, and it goes on by itself. Or let i
 
 **Interactive:** any Codex session of yours can take the fleet.
 
-1. Once: `codex-soma init --register`. This changes `~/.codex/config.toml` and prints what it changed.
+1. Once: `codex-soma init --register`. This changes `~/.codex/config.toml` and prints what it changed. Repeat it if you
+   move this folder or change your Node version, because the entry names both.
 2. In tmux: `codex --no-daemon`. Without that option Codex runs in a shared background process, and the watchdog can't
    tell which terminal is yours.
 3. Tell it: "Call soma_adopt and follow the instructions it returns."

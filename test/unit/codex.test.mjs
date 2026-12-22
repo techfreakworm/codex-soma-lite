@@ -138,12 +138,15 @@ test('failures are classified from the texts the real codex prints', () => {
   assert.equal(cls({ exitCode: 1 }), 'transient');
 });
 
-test('a usage limit lasts until the fullest window resets, or for the fallback when nothing is known', () => {
+test('a usage limit lasts until the full windows reset, or for the fallback when none is', () => {
   const now = 1_000_000_000;
   const window = (used_percent, inSeconds) => ({ used_percent, window_minutes: 300, resets_at_s: now / 1000 + inSeconds });
   const until = (rate) => classifyFailure({ exitCode: 1, failedMessage: 'hit your usage limit', sawThread: true, now, rate, fallbackMs: 60_000 }).until;
   assert.equal(until({ primary: window(40, 100), secondary: window(100, 9000) }), now + 9_000_000);
   assert.equal(until({ primary: window(100, -5), secondary: null }), now + 60_000, 'a reset in the past says nothing');
+  assert.equal(until({ primary: window(100, -5), secondary: window(40, 600_000) }), now + 60_000, 'and is no reason to wait a week for the other one');
+  assert.equal(until({ primary: window(60, 100), secondary: window(40, 600_000) }), now + 60_000, 'numbers that do not explain the limit');
+  assert.equal(until({ primary: window(100, 100), secondary: window(100, 9000) }), now + 9_000_000, 'both have to be over');
   assert.equal(until(null), now + 60_000);
 });
 

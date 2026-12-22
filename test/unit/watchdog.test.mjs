@@ -205,11 +205,13 @@ test('checks that cannot be run are tried three times', async (t) => {
   await s.tick();
   await s.tick(MIN);
   assert.equal(s.gates.length, 2, 'the first worker never reported');
-  s.verdict({ state: 'error', tries: 2, message: 'git broke', verify_files: ['x'] });
+  s.verdict({ state: 'error', tries: 2, message: 'git broke', verify_files: ['x'], at: s.now });
+  await s.tick(MIN);
+  assert.equal(s.gates.length, 2, 'whatever broke gets two minutes to pass, as the second wait of retry_delays_s says');
   await s.tick(MIN);
   assert.equal(readJson(s.p.lead('a').gate).tries, 3);
   assert.deepEqual(readJson(s.p.lead('a').gate).verify_files, ['x']);
-  s.verdict({ state: 'error', tries: 3, message: 'git broke' });
+  s.verdict({ state: 'error', tries: 3, message: 'git broke', at: s.now });
   await s.tick(MIN);
   assert.equal(s.row('a').status, 'failed');
   assert.match(s.events().find(([type]) => type === 'GATE_FAILED')[2].reasons[0], /git broke/);

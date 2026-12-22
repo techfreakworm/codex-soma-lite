@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BUS, isAlive, needsTmux, waitFor } from '../helpers.mjs';
 import { appendEvent } from '../../lib/events.mjs';
-import { openBus } from '../integration/support.mjs';
+import { openBus, readNdjson } from '../integration/support.mjs';
 import { PROVIDER_ERRORS, callInScript, callTool, run, runEscalated, say, scriptTools, startProvider, toolGroups, toolOutputs } from '../fixtures/fake-provider.mjs';
 import { CODEX, STUB_BUS, askAppServer, needsCodex, opens, outside, overrides, realFleet, rollout, start, threadOf, works } from './support.mjs';
 
@@ -397,6 +397,27 @@ test('a lead is not stopped when one reply of the model runs many commands, one 
   await fleet.up();
   await fleet.until('a', 'done', LONG);
   assert.deepEqual(fleet.events('METER_BLIND'), []);
+});
+
+test('a lead is not stopped when one reply of the model changes many files', { ...needs, concurrency: 2 }, async (t) => {
+  // The runner counts them like commands when it looks whether codex still writes down what it does. All other tests change files
+  // through the shell, so only this one would notice when codex no longer writes a line for each patch.
+  const patches = (n) => JSON.stringify(Array.from({ length: 8 }, (_, i) => `*** Begin Patch\n*** Add File: file-${n}-${i}.txt\n+text\n*** End Patch`));
+  const ways = {
+    'one after the other': (n) => `for (const patch of ${patches(n)}) await tools.apply_patch(patch);`,
+    'all at once': (n) => `await Promise.all(${patches(n)}.map((patch) => tools.apply_patch(patch)));`,
+  };
+  await Promise.all(Object.entries(ways).map(([what, js]) => t.test(what, async (t2) => {
+    const edits = [0, 1, 2].map((n) => ({ js: `${js(n)} text("all eight");` }));
+    const fleet = realFleet(t2, provider, { replies: [...begin, ...edits, run('git add -A && git commit -qm "feat: add files"'), done, say('finished')] });
+    await fleet.enqueue('a');
+    await fleet.up();
+    const { status, reason } = await fleet.until('a', ['done', 'parked'], LONG);
+    assert.deepEqual({ status, reason }, { status: 'done', reason: null });
+    assert.deepEqual(fleet.events('METER_BLIND'), []);
+    const reported = readNdjson(fleet.file('leads/a/turns.jsonl')).filter(({ type, item }) => type === 'item.completed' && item.type === 'file_change');
+    assert.equal(reported.length, 24, 'else this test would see nothing');
+  })));
 });
 
 test('a lead is not stopped when it runs forty commands at once, and its runner is behind', needs, async (t) => {

@@ -92,6 +92,28 @@ for (const [what, settings] of [['internet', { internet: true, hosts: ['files.ex
   });
 }
 
+test('what the settings name in `env` reaches setup, the lead and the checks, and nothing else that is exported does', needsTmux, async (t) => {
+  const PRINT = 'echo "${MADE_UP_SDK:-nothing} ${NOT_NAMED:-nothing}"';
+  const fleet = createFleet(t, {
+    settings: { env: ['MADE_UP_SDK'], setup: `${PRINT} > "$HOME/setup"` },
+    leads: { a: [[{ sh: PRINT }, started, harness(), change('a'), completed()]] },
+  });
+  Object.assign(fleet.world.env, { MADE_UP_SDK: '/opt/a folder/sdk', NOT_NAMED: 'x' }); // in the shell in which `up` is run
+  await fleet.enqueue({ id: 'a', verify_hint: `${PRINT} > "$HOME/check"` });
+  await fleet.up();
+  await fleet.until('a', 'done');
+  const at = (name) => fs.readFileSync(path.join(fleet.world.userHome, name), 'utf8').trim();
+  const seen = { setup: at('setup'), lead: fleet.codex.log('shell')[0].output.trim(), check: at('check') };
+  for (const [who, text] of Object.entries(seen)) assert.equal(text, '/opt/a folder/sdk nothing', who);
+});
+
+test('no fleet starts with a name in `env` that looks like a secret', async (t) => {
+  const fleet = createFleet(t, { settings: { env: ['MADE_UP_API_TOKEN'] } });
+  const { code, stderr } = await fleet.cli(['up'], { expect: null });
+  assert.notEqual(code, 0);
+  assert.match(stderr, /repos\.app\.env.*MADE_UP_API_TOKEN/s);
+});
+
 test('a branch that exists already, or a base that does not, fails the task and touches nothing', needsTmux, async (t) => {
   const fleet = createFleet(t, { leads: { a: [goodTurn('a')], b: [goodTurn('b')] } });
   fleet.repo.git('branch', 'soma/a');

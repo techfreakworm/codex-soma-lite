@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { needsTmux } from '../helpers.mjs';
-import { createFleet, goodTurn } from './support.mjs';
+import { ask, change, createFleet, goodTurn, harness, report } from './support.mjs';
 
 const BACKLOG = `# Backlog
 
@@ -69,4 +69,37 @@ test('reading commands leave no trace', needsTmux, async (t) => {
   const before = snapshot();
   for (const args of [['status'], ['status', '--json'], ['events'], ['digest'], ['queue', 'status'], ['peek', 'a']]) await fleet.cli(args);
   assert.deepEqual(snapshot(), before);
+});
+
+test('nothing that a lead says or names can steer the terminal of the operator', needsTmux, async (t) => {
+  // A new title for the window, red letters, and "clear the screen" in the short form that is a single character.
+  const EVIL = 'before\u001b]0;owned\u0007\u001b[31m\u009b2Jafter';
+  const fleet = createFleet(t, {
+    leads: {
+      a: [
+        [report('STARTED', { note: EVIL }), harness({ plan_summary: EVIL }), report('MILESTONE', { note: EVIL }), { say: EVIL }, { sh: "touch \"$(printf 'file\\033[31mname')\"" }, change('a', `feat: ${EVIL}`), ask(EVIL)],
+        [report('ERROR', { message: EVIL })],
+      ],
+    },
+  });
+  await fleet.enqueue('a');
+  await fleet.up();
+  const shown = {};
+  const look = async (...lists) => { for (const args of lists) { const { stdout, stderr } = await fleet.cli(args, { expect: null }); shown[`${args.join(' ')} (${fleet.row('a').status})`] = stdout + stderr; } };
+  const everything = [['status'], ['status', '--json'], ['events'], ['digest'], ['peek', 'a']];
+  await fleet.until('a', 'waiting');
+  await look(...everything);
+  await fleet.cli(['answer', 'a', 'go on']);
+  await fleet.until('a', 'failed');
+  await fleet.toast(/\ba\b/);
+  await look(...everything, ['clean', 'a']);
+  for (const name of ['logs/a.log', 'logs/watchdog.log', 'leads/a/stderr.log']) if (fs.existsSync(fleet.file(name))) shown[name] = fs.readFileSync(fleet.file(name), 'utf8');
+  shown.notifications = fleet.world.toasts().flat().join('\n');
+
+  assert.ok(Object.values(shown).filter((text) => text.includes('before')).length >= 8, 'the text itself is shown');
+  assert.match(shown['clean a (failed)'], /name/);
+  // Everything but tab and new line, the characters from 0x80 to 0x9f included. A terminal's log ends its lines with \r\n.
+  const steers = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
+  const bad = Object.entries(shown).flatMap(([where, text]) => text.split(/\r?\n/).filter((line) => steers.test(line)).map((line) => `${where}: ${JSON.stringify(line).slice(0, 160)}`));
+  assert.deepEqual(bad, []);
 });

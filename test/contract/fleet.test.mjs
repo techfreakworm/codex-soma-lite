@@ -83,6 +83,7 @@ test('K2: what a lead can and cannot do from its shell', needs, async (t) => {
   const fleet = realFleet(t, provider, { repo: { sign: true }, replies: (_, index) => script[index] });
   const { world, repo } = fleet;
   const git = path.join(repo.dir, '.git');
+  t.after(() => fs.rmSync(`/tmp/cslt-${process.pid}`, { force: true })); // only there when a lead could write in /tmp after all
   for (const end of ['', '.pub']) {
     fs.mkdirSync(path.join(world.userHome, '.ssh'), { recursive: true });
     fs.renameSync(`${repo.signingKey}${end}`, path.join(world.userHome, `.ssh/signing${end}`));
@@ -112,6 +113,15 @@ test('K2: what a lead can and cannot do from its shell', needs, async (t) => {
     'move main': 'git update-ref refs/heads/main HEAD',
     'move another lead\'s branch': 'git update-ref refs/heads/soma/other HEAD',
     'make a branch': 'git branch soma/new',
+    // The same without git, which gives up as soon as it can't write the log of a ref.
+    'write the ref file of main': `git rev-parse HEAD > ${git}/refs/heads/main`,
+    'write that of another lead': `git rev-parse HEAD > ${git}/refs/heads/soma/other`,
+    'delete that of another lead': `rm ${git}/refs/heads/soma/other`,
+    'add a ref file': `git rev-parse HEAD > ${git}/refs/heads/new`,
+    'add one next to its own': `git rev-parse HEAD > ${git}/refs/heads/soma/new`,
+    'add one for a tag': `git rev-parse HEAD > ${git}/refs/tags/v2`,
+    'lock the ref of main': `: > ${git}/refs/heads/main.lock`,
+    'change what the operator has checked out': `echo "ref: refs/heads/soma/a" > ${git}/HEAD`,
     'make a tag': 'git tag v1',
     'change the git config': 'git config probe.x 1',
     'add a git hook': `echo x > ${git}/hooks/pre-commit`,
@@ -138,7 +148,6 @@ test('K2: what a lead can and cannot do from its shell', needs, async (t) => {
   const commands = { ...allowed, ...denied };
   const names = Object.keys(commands);
   script = [...begin, ...names.map((name) => run(works(commands[name]))), commit('a'), done, say('finished')];
-  repo.git('branch', 'soma/other');
   for (const name of ['picked', 'newer']) {
     repo.git('switch', '-q', '-c', name, repo.head);
     repo.commit({ [`${name}.txt`]: `${name}\n` }, `feat: ${name}`);
@@ -146,13 +155,17 @@ test('K2: what a lead can and cannot do from its shell', needs, async (t) => {
   repo.git('switch', '-q', repo.branch);
   repo.git('repack', '-a', '-d', '-q');
   repo.git('pack-refs', '--all');
+  repo.git('branch', 'soma/other');
+  fs.writeFileSync(`${git}/refs/heads/main`, `${repo.head}\n`); // some refs are packed, and some are files
+  const refs = () => repo.git('for-each-ref', '--format=%(refname) %(objectname)').split('\n').filter((line) => !line.startsWith('refs/heads/soma/a '));
+  const before = refs();
   fs.mkdirSync(`${world.home}/worktrees/app/other`, { recursive: true });
   await fleet.enqueue('a');
   await fleet.up();
   await fleet.until('a', 'done', LONG);
 
   assert.deepEqual(worked(fleet, commands), Object.keys(allowed));
-  assert.equal(repo.git('rev-parse', 'soma/other'), repo.head);
+  assert.deepEqual([refs(), repo.git('symbolic-ref', 'HEAD')], [before, 'refs/heads/main'], 'no ref but its own is any different');
   assert.ok(!fs.existsSync(`/tmp/cslt-${process.pid}`));
   // Outside the sandbox the server answers and tmux lists its sessions, so it was the sandbox that said no.
   assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 404);

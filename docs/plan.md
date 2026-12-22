@@ -1,6 +1,6 @@
 # codex-soma-lite: P0 plan and spec
 
-Date: 2026-12-22, revision 4 (as built; §8.4 lists what changed since the first version).
+Date: 2026-12-22, revision 5 (as built, with the operator's decisions; §8.4 lists what changed since the first version).
 Tested against `codex-cli 0.174.0`, Node 24.14, git 2.56, tmux 3.6a, macOS arm64.
 Inputs: `docs/research/codex-cli-0.174.md` (the "Codex report"), `prompts/`.
 
@@ -22,16 +22,18 @@ Inputs: `docs/research/codex-cli-0.174.md` (the "Codex report"), `prompts/`.
 
 One operator queues work. A deterministic watchdog admits it, one Codex lead per task, each in its own tmux session and git worktree on branch `soma/<id>`. A small Node **runner** owns its lead's worktree, the repo's setup command and the turns. A turn is one `codex exec`; every later message is a `codex exec resume` on the same thread. Leads report through a zero-dependency stdio MCP bus. An orchestrator answers questions and can veto a lead's approach. The watchdog revives dead runners, controls admission, and checks finished work before it counts as done. Nothing pushes, merges or opens a PR in P0.
 
-### 1.2 Decisions the operator must make
+### 1.2 Decisions of the operator (22 December 2026)
 
-| # | question | options | recommendation | P0 proceeds with |
-|---|---|---|---|---|
-| a | Who may be the orchestrator? | Codex only; any session that mounts the bus | Any session, held by one lease | Headless Codex orchestrator; others may adopt |
-| b | New code or a port of claude-soma-lite? | greenfield; port | Greenfield. Its protocols and lessons carry over; most of its code is specific to Claude Code | Greenfield |
-| c | How much may a lead do? | (1) sandbox, no network, own branch only, shared git object store; (2) same, with a separate clone per lead; (3) network on per repo | (1). Two things to accept with it: a lead can read whatever the operator can read, and all leads write into one object store | Option 1, with web search and ChatGPT connectors off |
-| d | When does a GitHub repo exist, and when do draft PRs turn on? | now; after the smoke run; never | After the smoke run passes | Local only, branch-only results |
-| e | Default lead model and effort | gpt-6.3-astra high; gpt-6.2-sol; gpt-6-luna | gpt-6.3-astra at high. We have no cost data for it: only gpt-6-luna at low has been run | gpt-6.3-astra high for real work, gpt-6-luna low for smoke runs |
-| f | May a repo have a `setup` command that runs outside the sandbox? | never; one operator-written command per repo | Yes. A fresh worktree has no `node_modules`, and a lead has no network to install it | The key exists, optional and empty by default |
+| # | question | decision |
+|---|---|---|
+| a | Who may be the orchestrator? | Any session that mounts the bus, held by one lease. The headless Codex orchestrator is the default |
+| b | New code or a port of claude-soma-lite? | New code. Its protocols and lessons carry over |
+| c | How much may a lead do? | A sandbox with its own branch only. **Internet is a switch per repository, off by default.** Connectors, plugins and computer use are always off; web search is off unless it gets a switch of its own per repository. Internet and "reads everything" together are the dangerous pair, so the folders with keys are denied for reading by default, and always where internet is on. Should that turn out to be impossible, `doctor` and the README say so at the top, and internet can't be used until the operator decides |
+| d | When does the repository exist, and for whom? | It becomes public after the smoke run and the operator's review. Until then it is local, and results are branches. From now on no file, fixture or commit message has personal paths, private project names, machine names or addresses |
+| e | Default lead model and effort | gpt-6.3-astra at high, two leads at a time. gpt-6-luna at low for smoke runs. `status` shows how much of the five-hour and weekly limits is used |
+| f | May a repo have a `setup` command that runs outside the sandbox? | Yes, one per repository, written by the operator, empty by default |
+
+One more rule: every probe and test has a `CODEX_HOME` of its own. The only exception is a live smoke run that needs the real login; `config.toml` is hashed before and after it.
 
 ### 1.3 Fixed product decisions
 
@@ -51,7 +53,7 @@ One operator queues work. A deterministic watchdog admits it, one Codex lead per
 
 | # | message | plan | reason |
 |---|---|---|---|
-| D1 | always pass inline `projects` trust | leads run **untrusted**, with `--ignore-rules` and no rules file | My "always pass trust" advice was about app-server `thread/start`, which saves trust to `config.toml`; `codex exec` never did (OFFLINE). Trust starts MCP servers that a repo defines, and a user-level `allow` rule runs its command outside the sandbox (both OFFLINE).|
+| D1 | always pass inline `projects` trust | leads run **untrusted**, with `--ignore-rules` and no rules file | My "always pass trust" advice was about app-server `thread/start`, which saves trust to `config.toml`; `codex exec` never did (OFFLINE). Trust starts MCP servers that a repo defines, and a user-level `allow` rule runs its command outside the sandbox (both OFFLINE) |
 | D2 | leads can move each other's branches; rename to `soma/<id>/work` | keep `soma/<id>`; writable refs are only the lead's own ref file, its `.lock` and its reflog | closes the same hole without a rename. Other `soma/*` branches, new branches and `main` were denied; commit, amend and soft reset worked (OFFLINE) |
 | D3 | spawner runs setup, watchdog runs the checks | the runner runs setup; the watchdog starts the checks in a worker process and acts on the result in a later tick | either can take 15 minutes, and a tick that waits cannot revive, meter or admit |
 | D4 | a parked lead re-acquires a slot | parking ends the runner; once the reason clears, the row is `queued` with `resume: true` | one way into a slot, no idle processes, and it matches the `soma_resume` rule |
@@ -66,6 +68,7 @@ One operator queues work. A deterministic watchdog admits it, one Codex lead per
 | D13 | `init --register` wraps `codex mcp add` | plus the app-server's `config/batchWrite` for `env_vars` and timeouts | `codex mcp add` has no option for them (OFFLINE) |
 | D14 | O_EXCL lock; one cursor; never deliver twice | lock published with `link(2)`; one cursor per stream; at least once, with message ids | 60 of 60 contended open-then-write runs failed in the sibling (lesson 29). One cursor across streams can skip a late event (GUESS). "Never twice" loses messages when a turn crashes |
 | D15 | backpressure on the primary window | on both windows, 5 h and weekly | an exhausted week does not show in the 5 h window |
+| D17 | the worktree's git folder is writable | only the single files a commit needs are | with the whole folder writable, a lead could change where git finds a repository's settings. Our checks, the operator's git and codex's own `git status` would then have run the lead's programs outside the sandbox (proven in a review, 22 December) |
 | D16 | transient failures back off | also `--disable unbounded_connection_retries`; network errors retry without a limit | by default Codex had not given up after 75 s offline; with the switch it fails after 24 s and the runner decides (OFFLINE) |
 
 ---
@@ -153,6 +156,7 @@ flowchart TB
 | `events/<lead>.ndjson` | that lead's bus only | runner, inbox, digest |
 | `events/fleet.ndjson` | runner, watchdog, CLI, orch bus, under a lock | inbox, digest |
 | `leads/<id>/task.json`, `instructions.md` | runner, before turn 1 | bus, runner |
+| `leads/<id>/tree.json` | runner, right after making the worktree: its folders, branch and base, and the files that say where git looks | runner, gate worker, `clean` |
 | `leads/<id>/runner.json` | runner: own pid and start time, codex pid and start time, children, phase, turn, last event time | watchdog |
 | `leads/<id>/usage.json` | runner | watchdog, bus, CLI |
 | `leads/<id>/mailbox.ndjson`, `delivered.json` | orch bus, CLI, watchdog; claims by bus and runner, under `mailbox.lock` | bus, runner |
@@ -198,19 +202,21 @@ For scale: a trivial 5-step live prompt made 8 model requests and scored about 3
 
 ### 4.1 Launch line
 
-Start and resume use the same flags. This set ran OFFLINE for both, with a stub bus and gpt-6-luna: signed commit on the lead's own branch, forbidden writes denied, bus reachable, prompts starting with `-` delivered intact. With the real login and backend it is **UNVERIFIED** (U1).
+Start and resume use the same flags. This set ran OFFLINE for both, with our bus and gpt-6-luna: signed commit on the lead's own branch, forbidden writes denied, the soma tools offered in the first request, prompts starting with `-` delivered intact. With the real login and backend it is **UNVERIFIED** (U1).
 
 ```sh
 codex exec [resume <thread_id>] --json --ignore-user-config --ignore-rules \
   --disable apps --disable plugins --disable goals --disable image_generation \
-  --disable unbounded_connection_retries \
+  --disable sleep_tool --disable unbounded_connection_retries \
   -m <model> -c 'model_reasoning_effort="<effort>"' \
   -c 'sandbox_mode="workspace-write"' -c 'approval_policy="never"' \
-  -c 'sandbox_workspace_write.writable_roots=["<gitdir>","<common>/objects","<common>/refs/heads/soma/<id>","<common>/refs/heads/soma/<id>.lock","<common>/logs/refs/heads/soma/<id>"]' \
+  -c 'sandbox_workspace_write.writable_roots=["<gitdir>/index","<gitdir>/index.lock",…,"<common>/objects","<common>/refs/heads/soma/<id>","<common>/refs/heads/soma/<id>.lock","<common>/logs/refs/heads/soma/<id>"]' \
   -c 'sandbox_workspace_write.exclude_slash_tmp=true' \
-  -c 'shell_environment_policy.set={TMPPREFIX="<root>/leads/<id>/tmp/zsh"}' \
+  -c 'shell_environment_policy.set={TMPPREFIX="<root>/leads/<id>/tmp/zsh",GIT_CONFIG_COUNT="3",…}' \
   -c 'allow_login_shell=false' -c 'agents.enabled=false' \
   -c 'web_search="disabled"' -c 'skills.include_instructions=false' \
+  -c 'features.code_mode.direct_only_tool_namespaces=["mcp__codex_soma"]' \
+  -c 'tools.experimental_request_user_input.enabled=false' \
   -c 'mcp_servers.codex_soma={command="<node>",args=["<pkg>/bin/codex-soma-bus.mjs"],env={CODEX_SOMA_HOME="<root>",CODEX_SOMA_ROLE="lead",CODEX_SOMA_LEAD_ID="<id>"},required=true,startup_timeout_sec=20,tool_timeout_sec=120,default_tools_approval_mode="approve"}' \
   -c 'developer_instructions="<instructions.md as a TOML basic string>"' \
   -- "<prompt>"
@@ -220,7 +226,10 @@ codex exec [resume <thread_id>] --json --ignore-user-config --ignore-rules \
 |---|---|
 | cwd and stdin | cwd = worktree (exec refuses to start outside a git repo); stdin = `/dev/null` (exec reads any piped stdin to the end) |
 | env | only `HOME PATH SHELL USER LOGNAME LANG TERM`, `CODEX_HOME` if set, and `TMPDIR=<root>/leads/<id>/tmp` |
-| `<gitdir>`, `<common>` | ask git (`rev-parse --absolute-git-dir`, `--git-common-dir`); never build the path, git renames duplicates |
+| `<gitdir>`, `<common>` | asked from git once, right after `git worktree add`, and recorded in `tree.json`; git renames duplicates, so the path is never built. Never asked from the worktree again: a forged answer would also widen the sandbox of the next turn |
+| writable in `<gitdir>` | `index`, `index.lock`, `HEAD.lock`, `logs/HEAD`, `COMMIT_EDITMSG`, `ORIG_HEAD(.lock)`, `AUTO_MERGE(.lock)`, `MERGE_MSG`, `CHERRY_PICK_HEAD(.lock)`, `REVERT_HEAD(.lock)`. Not `HEAD`, so a lead can't leave its branch; not `commondir`, `gitdir`, `config.worktree` or anything new. `git commit <file>` and rebase need more and fail (OFFLINE) |
+| git settings for the lead's shell | `gc.auto=0`, `maintenance.auto=false`, `core.fsmonitor=false`: a lead must not tidy up the operator's repository |
+| the soma tools | without `direct_only_tool_namespaces` the model only learns that a server exists and has to look its tools up; the other two settings remove a question tool that nobody answers and a sleep tool (OFFLINE) |
 | ref format | refuse unless `rev-parse --show-ref-format` says `files`; the roots above do not fit reftable |
 | `-c` syntax | dotted keys must not contain quoted segments; pass inline tables instead (OFFLINE) |
 | orchestrator | same line with `sandbox_mode="read-only"`, no writable roots, `--skip-git-repo-check`, cwd = the state root, role `orch` and `CODEX_SOMA_ORCH_SESSION` in the bus env |
@@ -259,6 +268,8 @@ Slots are held by `running`, `waiting` and `completing`. A runner process exists
 | 4 | the setup must not have changed or added files that git sees; what a lead had left uncommitted before does not count | SETUP_FAILED `dirty-tree` with the files. `npm ci` is safe; `npm install` may rewrite the lockfile |
 | 5 | thread recorded: resume with pending messages, or with "you were interrupted". Otherwise start with the task prompt | 4.6 |
 
+Steps 3 and 4 happen only before the first turn. A `setup` that the operator adds later would run scripts that the lead may have changed, outside the sandbox: it is skipped, and the log and `status` say so. After every turn, and before every check, the runner puts the files back that say where git looks. A lead can't write them; this is for the day when that turns out to be wrong.
+
 ### 4.4 After each turn: the first matching rule wins
 
 | # | condition | action |
@@ -279,24 +290,25 @@ Slots are held by `running`, `waiting` and `completing`. A runner process exists
 - HARNESS and MILESTONE reset the nudge counter.
 - A turn with no event for `stall_minutes` raises STALLED once. Time the machine slept does not count, here or in the meter: the time between two looks counts for at most a minute. Nothing is stopped: it may be a long build, and the orchestrator decides.
 - The runner enforces the budget itself, with the same function as the watchdog, so a lead has a breaker even when the watchdog is down.
-- After every resume the `thread.started` id must equal the row's. `exec resume` with something that is not a UUID exits 0 and silently starts an empty thread (OFFLINE, the test author).
-- **Stopping codex:** SIGINT, up to 10 s, SIGKILL, then kill every recorded child whose pid and start time still match. The runner refreshes that list on every meter pass. What had only just started is found another way: a command has its own session, so without its codex it is an orphan that works in the worktree. Only our own user's orphans count, only from that runner's lifetime, never tmux and never a process above ours. The same search runs when a lead leaves and after a check, because a program that detached itself outlives its turn (OFFLINE). The runner also remembers that it stopped codex: after SIGINT the exit code is 1, with neither `turn.failed` nor `turn.completed` (OFFLINE, the test author).
+- After every resume the `thread.started` id must equal the row's. `exec resume` with something that is not a UUID exits 0 and silently starts an empty thread (OFFLINE).
+- **Stopping codex:** SIGINT, up to 10 s, SIGKILL, then kill every recorded child whose pid and start time still match. The runner refreshes that list on every meter pass. What had only just started is found another way: a command has its own session, so without its codex it is an orphan that works in the worktree. Only our own user's orphans count, only from that runner's lifetime, never tmux and never a process above ours. The same search runs when a lead leaves and after a check, because a program that detached itself outlives its turn (OFFLINE). The runner also remembers that it stopped codex: after SIGINT the exit code is 1, with neither `turn.failed` nor `turn.completed` (OFFLINE).
 - Resuming after any of these signals in the middle of a command works; the model sees that call as aborted. Codex refuses a second process on a live thread ("already has an active writer") (both OFFLINE).
 
 ### 4.5 Completion gate
 
-`codex-soma gate <id>` runs the checks as a separate process and writes `gate.json`; the watchdog starts it and acts on the result. All four checks run every time, so the one fix round gets every reason at once.
+`codex-soma gate <id>` runs the checks as a separate process and writes `gate.json`; the watchdog starts it and acts on the result. All checks run every time, so the one fix round gets every reason at once.
 
 | check | fails when |
 |---|---|
 | commits | no commit on the branch since `base_sha` |
-| clean tree | `git status --porcelain` prints anything, ignoring files that an earlier verify run of ours created |
+| clean tree | `git status --porcelain` prints anything, ignoring files that an earlier verify run of ours created. It runs inside the verify sandbox with the recorded folders, because git starts the filters that a repository's settings name |
+| own branch | the branch ref is a link to another branch. A lead can write its ref file |
 | trailers | `forbid_trailers` is on and a commit since the base has a `Co-Authored-By:` or "Generated with" line, in any case |
 | verify | the command exits non-zero or times out |
 
 The verify command is the task's `verify_hint` (source `task`), else the last HARNESS's `verify_command` (source `lead`), else nothing (source `none`, check skipped).
 
-It runs as `codex sandbox -P somaverify -c 'permissions.somaverify={extends=":workspace",filesystem={":slash_tmp"="read"}}' -C <worktree> -- /bin/sh -c '<command>'` with the lead's `TMPDIR`: no network, no model, and the exit code comes through (OFFLINE). Killing `codex sandbox` leaves the command running, so it gets its own process group and a timeout kills the whole group (OFFLINE, the test author).
+It runs as `codex sandbox -P somaverify -c 'permissions.somaverify={extends=":workspace",filesystem={":slash_tmp"="read"}}' -C <worktree> -- /bin/sh -c '<command>'` with the lead's `TMPDIR`: no network, no model, and the exit code comes through (OFFLINE). Killing `codex sandbox` leaves the command running, so it gets its own process group and a timeout kills the whole group (OFFLINE).
 
 | outcome | effect |
 |---|---|
@@ -325,7 +337,7 @@ An `error` event alone is not a failure: retries arrive as `error` too ("Reconne
 | config | exit 2, or exit 1 with no `thread.started` | `failed` at once |
 | crash | any other signal, or exit 101 | the runner exits; the watchdog revives |
 
-A bus that dies in the middle of a turn is not restarted; every later call fails with "Transport closed" (OFFLINE, the test author). The turn then ends without a report, and the nudge starts a new one with a new bus.
+A bus that dies in the middle of a turn is not restarted; every later call fails with "Transport closed" (OFFLINE). The turn then ends without a report, and the nudge starts a new one with a new bus.
 
 Every `failed` from this table writes LEAD_FAILED with the class.
 
@@ -504,7 +516,7 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 
 | a lead can | evidence |
 |---|---|
-| read any file the operator can read, credentials included | LIVE (`/` is readable in the turn's permission profile) |
+| read any file the operator can read, credentials included, until the lead profile of decision (c) is in | LIVE (`/` is readable in the turn's permission profile) |
 | write its worktree, its git metadata, its own branch and its private `TMPDIR` | OFFLINE |
 | add objects to the repo's shared object store | OFFLINE |
 | run any installed program offline, and call the bus | OFFLINE |
@@ -513,7 +525,8 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 |---|---|
 | write elsewhere in the home folder, `/tmp` or the state root | OFFLINE |
 | move `main` or another `soma/*` branch, or create a branch | OFFLINE, inside a real `codex exec` |
-| change `.git/config`, `.git/hooks`, or `.codex/` in the worktree | OFFLINE |
+| change `.git/config`, `.git/hooks`, the files that say where git looks, or `.codex/` in the worktree | OFFLINE |
+| leave its branch, or rebase | OFFLINE |
 | reach the network, push, or talk to the fleet's tmux server | OFFLINE |
 | ask for more rights: `approval_policy="never"` and no rules are loaded | OFFLINE |
 | start sub-agents, or use the operator's MCP servers | OFFLINE |
@@ -524,8 +537,10 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 | risk | handling |
 |---|---|
 | A lead can read secrets, and whatever it reads goes to the model provider | part of decision (c); no credentials in the lead's env |
-| All leads write one object store, and the roots lift a protection Codex puts on the worktree's git metadata | part of decision (c). Our own git commands in worktrees run with hooks and fsmonitor off; option 2 of (c) removes the shared store |
-| Moving another lead's branch (found by the core author with the wider root) | closed by D2, no rename needed; contract test K2 keeps it closed |
+| All leads write one object store | accepted. It holds data only; a clone per lead would remove it |
+| A lead changes where git finds a repository's settings, and git, codex or we run its programs outside the sandbox | closed: it can't write those files (contract tests K2, K15), our commands use recorded folders, `status` runs inside the sandbox, and the files are put back after every turn (`escape.test.mjs`) |
+| The operator runs git or an editor inside a lead's worktree | the RUNBOOK says not to, and `codex-soma clean` replaces `git worktree remove` |
+| Moving another lead's branch | closed by D2, no rename needed; contract test K2 keeps it closed |
 | `verify` runs code the lead may have changed, and with source `lead` the lead chose the command | sandboxed, no network; the digest labels the source |
 | H4 and H6 are judged only by the lead itself | digest says so; an independent reviewer pass is first on the P1 list |
 | `setup` runs outside the sandbox | operator-written, config file only, before the lead has touched the worktree |
@@ -574,8 +589,8 @@ Facts = { head, ahead, dirty: string[], signed, trailers: string[] }
 
 | module | exports | errors and rules |
 |---|---|---|
-| codex | `tomlString(s)`, `tomlValue(v)`, `isThreadId(id)`, `leadArgv({threadId, prompt, model, effort, roots, tmp, instructions, bus: {node, script, env}})`, `orchArgv(…)`, `leadEnv(env, {tmp})`, `plain(text)`, `parseEvent(line)`, `renderEvent(event)`, `classifyFailure({exitCode, signal, failedMessage, stderr, sawThread, rate, now, fallbackMs}) → {class, message, until?}` or null, `run(file, args, {cwd, env, timeoutMs, group, logFd}) → {code, signal, stdout, stderr, timedOut}`, `runCodex({argv, env, cwd, turnsFile, stderrFile, onEvent, graceMs, deps}) → {pid, done, stop(reason)}`, `descendants(pid, deps)`, `orphansIn(dir, {since, until}, deps)`, `sweep(recorded, deps)`, `endLeftovers({known, dir, since, until}, deps)` | `E_THREAD_ID` for a stored id that is not a UUID. `tomlString` is `JSON.stringify` plus escapes for DEL and lone surrogates. `run` never rejects; `code` is null when the command did not end by itself. `stop()` follows 4.4. No bypass flag can be produced |
-| worktree | `inspect(dir) → {gitdir, common}`, `prepare({repo, repoKey, id, base, home, begun, onBegin}) → {dir, branch, base_sha, gitdir, common}`, `writableRoots({gitdir, common, branch})`, `dirtyFiles(dir)`, `runSetup({dir, command, log, timeoutMs, env, untouched}) → {ok}` or `{ok:false, reason, files, exit_code}`, `branchFacts({repo, dir, branch, base_sha}) → Facts` | `E_NOT_A_REPO`, `E_BRANCH_EXISTS`, `E_REF_FORMAT`, `E_BASE_MISSING`, `E_DIR_EXISTS`, `E_GIT`. Under a per-repo lock; no fetch in P0. Git runs with `core.hooksPath=/dev/null` and `core.fsmonitor=false`. `Facts` also has `on_branch` |
+| codex | `tomlString(s)`, `tomlValue(v)`, `isThreadId(id)`, `leadArgv({threadId, prompt, model, effort, roots, tmp, instructions, bus: {node, script, env}})`, `orchArgv(…)`, `leadEnv(env, {tmp})`, `plain(text)`, `parseEvent(line)`, `renderEvent(event)`, `classifyFailure({exitCode, signal, failedMessage, stderr, sawThread, rate, now, fallbackMs}) → {class, message, until?}` or null, `run(file, args, {cwd, env, timeoutMs, group, logFd}) → {code, signal, stdout, stderr, timedOut}`, `runSandboxed(argv, {dir, tmp, env, more, timeoutMs})`, `runCodex({argv, env, cwd, turnsFile, stderrFile, onEvent, graceMs, deps}) → {pid, done, stop(reason)}`, `descendants(pid, deps)`, `orphansIn(dir, {since, until}, deps)`, `sweep(recorded, deps)`, `endLeftovers({known, dir, since, until}, deps)` | `E_THREAD_ID` for a stored id that is not a UUID. `tomlString` is `JSON.stringify` plus escapes for DEL and lone surrogates. `run` never rejects; `code` is null when the command did not end by itself. `stop()` follows 4.4. No bypass flag can be produced |
+| worktree | `prepare({repo, repoKey, id, base, home, begun, onBegin}) → Tree`, `recordTree(home, id, tree)`, `readTree(home, id)`, `restoreGitFolder(tree) → names`, `writableRoots(tree)`, `dirtyFiles(tree, {tmp, env} or {untouched: true})`, `runSetup({tree, command, log, timeoutMs, env}) → {ok}` or `{ok:false, reason, files, exit_code}`, `branchFacts(tree, {tmp, env}) → Facts`, `discard(tree, {alsoBranch, force})` | `Tree = {dir, branch, base, base_sha, gitdir, common, files}`. `E_NOT_A_REPO`, `E_BRANCH_EXISTS`, `E_REF_FORMAT`, `E_BASE_MISSING`, `E_DIR_EXISTS`, `E_GIT`, `E_TREE`, `E_BRANCH_FORGED`, `E_NOT_MERGED`. Under a per-repo lock; no fetch in P0. After a lead has worked, nothing here asks the worktree where git's folders are, and git looks at its files only inside the sandbox. `Facts` also has `on_branch` and `plain` |
 | verify | `resolveVerify(row) → {command, source}`, `runVerify({dir, command, tmp, timeoutMs, env, deps}) → {status, exit_code, secs, tail}`, `judgeGate({branch, facts, verify, config, ignore}) → {pass, reasons}` (pure), `isAbout(row, gate)`, `runGate({home, id, env, deps})` (the worker) | status is `pass`, `fail`, `timeout` or `none`. All reasons together fit into one mailbox message |
 | tmux | `serviceEnv(env, {home, socket})`, `createTmux({socket or socketPath, run}) → {list(), kill(name), newSession({name, cwd, env, argv, log}), sendLine(pane, text), paneTty(pane), screen(pane), capture(name, lines), attachArgv(name)}` | never the default socket. `list()` returns `null` when unreadable, which is not "empty". Exact `=name` targets; text and Enter are separate calls; read everything back |
 | agent | `BUS`, `agentDeps`, `createOnce(file, value)`, `stopReason(file)`, `Agent`, `alone(make, {files, deps})` | what the two runners share: one codex thread, run turn by turn, watched, metered and stopped |
@@ -589,7 +604,7 @@ What the CLI and the orchestrator can do to the fleet is one set of functions, `
 
 ### 8.3 CLI
 
-`init [--register]`, `doctor`, `up`, `down [--all]`, `orch "<instruction>" [--new] [--force]`, `orch --stop`, `tell`, `enqueue --file tasks.json`, `enqueue --markdown backlog.md --repo KEY`, `status [--json]`, `digest [--write]`, `events [--lines N] [--follow]`, `answer`, `send`, `kill`, `resume`, `budget ID [--tokens N] [--requests N] [--active-minutes N]`, `queue [status|pause|resume]`, `peek ID [--lines N]`, `attach`; internal: `runner ID`, `gate ID`, `watchdog [--once]`, `orch-runner [--new] [--force]`.
+`init [--register]`, `doctor`, `up`, `down [--all]`, `orch "<instruction>" [--new] [--force]`, `orch --stop`, `tell`, `enqueue --file tasks.json`, `enqueue --markdown backlog.md --repo KEY`, `status [--json]`, `digest [--write]`, `events [--lines N] [--follow]`, `answer`, `send`, `kill`, `resume`, `budget ID [--tokens N] [--requests N] [--active-minutes N]`, `queue [status|pause|resume]`, `peek ID [--lines N]`, `attach`, `clean ID [--branch] [--force]`; internal: `runner ID`, `gate ID`, `watchdog [--once]`, `orch-runner [--new] [--force]`.
 Exit codes: 0 ok, 1 usage, 2 this machine cannot run it, 3 refused because of fleet state. `up` first prints the worst case: every unfinished task at the largest class, plus the orchestrator. `kill` returns when the lead has stopped.
 
 ### 8.4 Changed since the first version of this plan (6a26beb)
@@ -603,7 +618,7 @@ Exit codes: 0 ok, 1 usage, 2 this machine cannot run it, 3 refused because of fl
 | Tools | `soma_budget` raises caps to at least the given values, no actions; `soma_writeback` is gone |
 | Who does what | the runner runs setup and enforces the budget; a worker process runs the gate |
 | Config | every wait is a key; `orch.tokens`; `repos.<key>.setup`, `.model`, `.effort` |
-| Runtime | `lib/agent.mjs` is new; a gate verdict carries `launched_at`; a failed setup starts over; events come before the move they belong to; sleep counts as nothing |
+| Runtime | the worktree is described once in `tree.json`, and functions take that record instead of a folder; `lib/agent.mjs` is new; a gate verdict carries `launched_at`; a failed setup starts over; events come before the move they belong to; sleep counts as nothing |
 | Signatures | `runSetup`, `judgeGate`, `runGate`, `resolveVerify`, `defaultDeps`, `validateHarness(payload, {previous})`, `callerId`; paths `setupLog`, `lead().gate`, `orch` |
 
 ---
@@ -623,7 +638,7 @@ Exit codes: 0 ok, 1 usage, 2 this machine cannot run it, 3 refused because of fl
 
 ### 9.1 Assessment: real codex against a scripted server
 
-**Recommendation: worth it for P0**, as the gate before any live run. It is cheap, needs no login or quota, and it found holes in this plan that no unit test would have. A scratch prototype already exists, because I used it to check the plan: `<scratch>/fake/server.mjs`. Nothing is built in the repo.
+**Recommendation: worth it for P0**, as the gate before any live run. It is cheap, needs no login or quota, and it found holes in this plan that no unit test would have. It is built: `test/fixtures/fake-provider.mjs` and `test/contract/`.
 
 | question | answer |
 |---|---|
@@ -666,7 +681,7 @@ What the contract tests assert (each was seen by hand while checking this plan, 
 
 ## 10. Live smoke plan
 
-All runs use gpt-6-luna at low effort in a throwaway repo under `<scratch>/`. Evidence goes to `docs/smoke/`. The contract tests must pass first.
+All runs use gpt-6-luna at low effort in a throwaway repository. Evidence goes to `docs/smoke/`. The contract tests must pass first.
 
 | step | what | passes when |
 |---|---|---|

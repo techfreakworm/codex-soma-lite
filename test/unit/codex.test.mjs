@@ -9,7 +9,7 @@ import {
   sweep, tomlString, tomlValue,
 } from '../../lib/codex.mjs';
 
-const THREAD = '019a0000-000a-7000-8000-00000000000a';
+const THREAD = '019a0000-0000-7000-8000-000000000001';
 const bus = { node: '/n/node', script: '/p/bin/codex-soma-bus.mjs', env: { CODEX_SOMA_HOME: '/r', CODEX_SOMA_ROLE: 'lead', CODEX_SOMA_LEAD_ID: 'cr-1' } };
 const lead = (extra = {}) => leadArgv({
   prompt: 'Do it.', model: 'gpt-6-luna', effort: 'low', roots: ['/g/wt', '/g/objects'], tmp: '/r/leads/cr-1/tmp', instructions: 'Rules', bus, ...extra,

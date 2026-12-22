@@ -42,11 +42,11 @@ const argv = process.argv.slice(2); const n = fs.readdirSync(${JSON.stringify(w.
 fs.writeFileSync(${JSON.stringify(w.dir)} + '/argv' + n + '.json', JSON.stringify({ argv, cwd: process.cwd() }));
 const script = ${JSON.stringify(script)}; const steps = script[Math.min(n, script.length - 1)]; const emit = (e) => console.log(JSON.stringify(e));
 process.on('SIGINT', () => process.exit(1));
-emit({ type: 'thread.started', thread_id: steps.find((s) => s.thread)?.thread ?? (argv[1] === 'resume' ? argv[2] : '019a0000-000a-7000-8000-00000000000' + n) });
+emit({ type: 'thread.started', thread_id: steps.find((s) => s.thread)?.thread ?? (argv[1] === 'resume' ? argv[2] : '019a0000-0000-7000-8000-00000000000' + n) });
 for (const s of steps) {
   if (s.sleep) await new Promise((r) => setTimeout(r, s.sleep));
   if (s.fail) { emit({ type: 'turn.failed', error: { message: s.fail } }); process.exit(1); }
-  if (s.usage) { const d = process.env.CODEX_HOME + '/sessions/2026/12/22'; fs.mkdirSync(d, { recursive: true }); fs.appendFileSync(d + '/rollout-x-019a0000-000a-7000-8000-000000000000.jsonl', JSON.stringify({ type: 'token_usage_record', payload: { thread_token_usage: { input_tokens: s.usage, cached_input_tokens: 0, output_tokens: 0 } } }) + '\\n'); }
+  if (s.usage) { const d = process.env.CODEX_HOME + '/sessions/2026/12/22'; fs.mkdirSync(d, { recursive: true }); fs.appendFileSync(d + '/rollout-x-019a0000-0000-7000-8000-000000000000.jsonl', JSON.stringify({ type: 'token_usage_record', payload: { thread_token_usage: { input_tokens: s.usage, cached_input_tokens: 0, output_tokens: 0 } } }) + '\\n'); }
 }
 commitCursors(${JSON.stringify(w.home)}, 'orch', unread(${JSON.stringify(w.home)}, 'orch', { limit: 1000 }).cursors);
 emit({ type: 'item.completed', item: { type: 'agent_message', text: 'Handled.' } }); emit({ type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } });
@@ -80,7 +80,7 @@ test('it takes a turn for each batch of news, on one thread, and holds the lease
   appendEvent(s.w.home, 'cr-1', { type: 'NEEDS_INPUT', payload: { question_id: 'q', question: '?' } });
   appendEvent(s.w.home, 'cr-1', { type: 'MILESTONE', payload: { note: 'n' } });
   await waitFor(() => s.calls() === 2, { what: 'the second turn' });
-  assert.deepEqual(s.call(1).argv.slice(0, 3), ['exec', 'resume', '019a0000-000a-7000-8000-000000000000']);
+  assert.deepEqual(s.call(1).argv.slice(0, 3), ['exec', 'resume', '019a0000-0000-7000-8000-000000000000']);
   assert.equal(s.call(1).argv.join(' ').match(/CODEX_SOMA_ORCH_SESSION="([^"]+)"/)[1], session);
   assert.equal(await s.stop(running), 'stopped');
   assert.equal(readLease(s.w.home), null, 'handed back');
@@ -167,7 +167,7 @@ test('at its own cap it stops taking turns, says so once, and goes on when the c
 });
 
 test('a failed turn is tried again, and a lost thread is replaced', async (t) => {
-  const s = scene(t, [[{ fail: 'Connection failed: x' }], [{ thread: '019a0000-0000-7000-8000-000000000000' }, { sleep: 3000 }], []]);
+  const s = scene(t, [[{ fail: 'Connection failed: x' }], [{ thread: '019a0000-0000-7000-9000-000000000000' }, { sleep: 3000 }], []]);
   s.tell('one');
   const running = s.start();
   await waitFor(() => s.calls() === 3 && unread(s.w.home, 'orch').events.length === 0, { what: 'three starts' });

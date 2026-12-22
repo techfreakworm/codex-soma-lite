@@ -130,7 +130,7 @@ const dir = ${JSON.stringify(world.dir)} + '/play-' + id; const n = fs.readdirSy
 fs.writeFileSync(dir + '/argv' + n + '.json', JSON.stringify({ argv, env: process.env, cwd: process.cwd() }));
 const turns = JSON.parse(fs.readFileSync(dir + '/script.json', 'utf8')); const steps = turns[Math.min(n, turns.length - 1)];
 const emit = (e) => console.log(JSON.stringify(e)); const resumed = argv[1] === 'resume' ? argv[2] : null;
-let thread = resumed ?? '019a0000-000a-7000-8000-' + String(Date.now()).padStart(12, '0').slice(-12);
+let thread = resumed ?? '019a0000-0000-7000-8000-' + String(Date.now()).padStart(12, '0').slice(-12);
 if (steps[0]?.thread) thread = steps[0].thread;
 if (!steps[0]?.dieEarly) emit({ type: 'thread.started', thread_id: thread });
 const day = process.env.CODEX_HOME + '/sessions/2026/12/22'; fs.mkdirSync(day, { recursive: true }); const rollout = day + '/rollout-x-' + thread + '.jsonl';
@@ -298,7 +298,7 @@ test('failures: retried, parked until the reset, or final', async () => {
 });
 
 test('a resume that lands on another thread is stopped at once', async () => {
-  const lead = play([[ASK], [{ thread: '019a0000-0000-7000-8000-000000000000' }, { sleep: 5000 }, DONE]]);
+  const lead = play([[ASK], [{ thread: '019a0000-0000-7000-9000-000000000000' }, { sleep: 5000 }, DONE]]);
   const ended = lead.start();
   await waitFor(() => lead.row().status === 'waiting', { what: 'the row to wait' });
   const first = lead.row().thread_id;
@@ -383,7 +383,7 @@ test('whatever a turn did to the git folder, the next one does not find it', asy
 
 test('a lead whose worktree was cleaned away does not start over by surprise', async () => {
   const lead = play([[DONE]]);
-  updateFleet(world.home, (fleet) => { getRow(fleet, lead.id).thread_id = '019a0000-000a-7000-8000-000000000001'; });
+  updateFleet(world.home, (fleet) => { getRow(fleet, lead.id).thread_id = '019a0000-0000-7000-8000-000000000001'; });
   assert.equal(await lead.start(), 'failed');
   assert.match(lead.fleetEvents()[0][1].message, /cleaned/);
   assert.equal(lead.calls(), 0);

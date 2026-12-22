@@ -190,28 +190,6 @@ their defaults, are in [docs/plan.md](docs/plan.md) §3.
 
 No new lead starts while 95 % of the account's five-hour or weekly limit is used.
 
-### Internet
-
-Leads have no network and no web search, and for now that can't be changed: `"internet": true` and `"web_search": true` are
-refused, also by `codex-soma doctor`. It isn't proven yet that a lead can't get at passwords in the macOS keychain, a stored
-GitHub login for example, and with a way out it could give them away. Everything else is ready:
-
-```json
-"app": { "path": "/Users/me/app", "internet": true, "hosts": ["registry.npmjs.org", "files.pythonhosted.org"] }
-```
-
-- Hosts have to be named; there is no way to allow all of them. A lead can fetch from them, but not send anything.
-  Programs on your machine and in your local network stay out of reach.
-- With internet a lead can read only its own files, its repository, git's settings and the tools on your `PATH`. What else
-  it needs goes into `"read": ["~/data/models"]`. That includes an `AGENTS.md` that is only a link to a file outside the
-  repository. You can choose the same for a repository without internet: `"home": "closed"`.
-- `"web_search": true` is a switch of its own. It closes the home in the same way.
-
-Until then, and often anyway, a `setup` command is enough: it runs outside the sandbox and has your network.
-
-A page or a package can contain instructions for the model. That is why keys and logins can't be read, and why
-`deny_read` can't be switched off while a repository has internet or web search on.
-
 ### What leads can't read
 
 There is a built-in list: ssh, gpg and cloud keys, `~/.config` (except git's settings), `~/.npmrc`, `~/.netrc`, the logins
@@ -222,8 +200,45 @@ paths or patterns:
 "deny_read": ["~/work/contracts", "~/**/*.pem"]
 ```
 
-A pattern also closes files in the leads' own worktrees, for example `~/**/.env`. `codex-soma doctor` tries whether the
-list holds. `"deny_read": false` switches it off, and then leads can read whatever you can.
+- If an entry is a link, the place it leads to is closed as well.
+- A pattern also closes files in the leads' own worktrees, for example `~/**/.env`.
+- Programs in a closed folder can't be used either. They are taken off the leads' `PATH`, and `doctor` names the folder.
+- `"deny_read": false` switches the list off, and then leads can read whatever you can.
+
+`codex-soma doctor` tries whether the list holds, and so does every lead before its first turn.
+
+### A closed home
+
+Usually a lead reads all your other files. For a repository with `"home": "closed"` it reads only its own files, the
+repository, git's settings and the tools on your `PATH`. The checks run with the same limits.
+
+```json
+"app": { "path": "/Users/me/app", "home": "closed", "read": ["~/data/models"] }
+```
+
+- `read` adds what else it needs. Name the place where something really is: a lead can't follow a link out of its folders.
+  That includes an `AGENTS.md` that is only a link to a file outside the repository.
+- `/tmp` is closed as well. Test scripts that call `mktemp` without a name fail; `mktemp "$TMPDIR/x.XXXXXX"` works.
+
+### Internet
+
+Leads have no network and no web search, and for now that can't be changed: `"internet": true` and `"web_search": true` are
+refused, also by `codex-soma doctor`. It isn't proven yet that a lead can't get at passwords in the macOS keychain, a stored
+GitHub login for example, and with a way out it could give them away. Everything else is ready:
+
+```json
+"app": { "path": "/Users/me/app", "internet": true, "hosts": ["registry.npmjs.org", "files.pythonhosted.org"] }
+```
+
+- Hosts have to be named; there is no way to allow all of them. A lead can fetch from them, but not upload. The addresses it
+  asks for can still carry something out, and whoever runs the host sees them. So name only hosts that you trust.
+- Programs on your machine and in your local network stay out of reach.
+- The home is always closed then, and `deny_read` can't be off: a page or a package can contain instructions for the model.
+- npm, pip, curl and node's own requests work. Python's `urllib` doesn't, because it is too strict for the certificate of
+  the proxy in between.
+- `"web_search": true` is a switch of its own. It closes the home in the same way.
+
+Until then, and often anyway, a `setup` command is enough: it runs outside the sandbox and has your network.
 
 ## Updating Codex
 

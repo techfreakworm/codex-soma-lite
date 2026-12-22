@@ -80,7 +80,8 @@ Its shell commands run in Codex's own sandbox:
 - It can't read your keys and logins: `~/.ssh`, `~/.aws`, `~/.config`, `~/.codex`, keychains, browser data, the `.env`
   files of other projects and more. You can add to that list. Before a lead starts, the runner tries whether these files
   really can't be opened.
-- It **can read** your other files, and what it reads goes to the model provider.
+- It **can read** your other files, and what it reads goes to the model provider. You can close them for a repository, with
+  `"home": "closed"`.
 - It has no network and no web search. Both are prepared but still locked: it isn't proven yet that a lead can't get at
   passwords in the macOS keychain, and with a way out it could give them away. The RUNBOOK says what it will look like.
 - It can't push. Its commits are signed with your key only after your checks have passed.
@@ -94,6 +95,8 @@ Its shell commands run in Codex's own sandbox:
 npm test                 # everything, with a fake codex
 npm run test:contract    # the same fleet on the real codex, with a scripted model: no login, no quota
 ```
+
+Both need macOS. The fake keeps files closed with the same sandbox that Codex uses there, because no lead starts without it.
 
 ## More
 

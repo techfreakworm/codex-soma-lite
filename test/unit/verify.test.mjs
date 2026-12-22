@@ -55,7 +55,7 @@ test('a verify command that hangs is ended with everything it started', async ()
 
 const FINE = { head: 'h', ahead: 1, dirty: [], signed: true, trailers: [], on_branch: true, plain: true };
 const PASS = { status: 'pass', source: 'task', command: 'npm test', exit_code: 0, tail: '' };
-const judge = (facts = {}, verify = {}, more = {}) => judgeGate({ branch: 'soma/a', facts: { ...FINE, ...facts }, verify: { ...PASS, ...verify }, config: DEFAULTS, ...more });
+const judge = (facts = {}, verify = {}, more = {}) => judgeGate({ branch: 'soma/a', base: 'main', facts: { ...FINE, ...facts }, verify: { ...PASS, ...verify }, config: DEFAULTS, ...more });
 
 test('a finished branch passes, also when there was no command to run', () => {
   assert.deepEqual(judge(), { pass: true, reasons: [] });
@@ -67,6 +67,7 @@ test('every check fails on its own, and the reasons say what to do', () => {
   assert.match(judge({ ahead: 0, on_branch: false }).reasons.join(), /not on soma\/a/);
   assert.match(judge({ dirty: ['a.txt', 'b c'] }).reasons.join(), /a\.txt[\s\S]*b c/);
   assert.match(judge({ trailers: ['abc: Co-authored-by: X'] }).reasons.join(), /abc: Co-authored-by: X/);
+  assert.match(judge({ trailers: ['t'] }).reasons.join(), /git reset --soft "\$\(git merge-base HEAD main\)"/, 'a rebase would fail, and there is only one round');
   assert.match(judge({}, { status: 'fail', exit_code: 2, tail: '1 failing' }).reasons.join(), /npm test[\s\S]*exit code 2[\s\S]*1 failing/);
   assert.match(judge({}, { status: 'timeout', exit_code: null }).reasons.join(), /npm test[\s\S]*900 s/);
   assert.equal(judge({ ahead: 0, dirty: ['x'], trailers: ['t'] }, { status: 'fail' }).reasons.length, 4, 'all at once: there is one fix round');

@@ -128,7 +128,7 @@ test('a gate that was interrupted runs again', needsTmux, async (t) => {
 });
 
 test('a damaged checkpoint stops the watchdog from acting, and is left as it is', needsTmux, async (t) => {
-  const fleet = createFleet(t, { leads: { a: [goodTurn('a')] } });
+  const fleet = createFleet(t, { trouble: true, leads: { a: [goodTurn('a')] } });
   await fleet.enqueue('a');
   const file = fleet.file('state/fleet.json');
   const good = fs.readFileSync(file, 'utf8');

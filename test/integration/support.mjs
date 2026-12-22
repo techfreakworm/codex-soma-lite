@@ -38,8 +38,9 @@ export const readNdjson = (file) => (fs.existsSync(file)
  *   leads    fake-codex scripts by lead id        config   laid over FAST
  *   repo     options for createRepo               setup    the repo's setup command
  *   install  puts something else on PATH as `codex`; the contract tests use the real one
+ *   trouble  true when the test is about a watchdog in trouble; otherwise a WATCHDOG_ERROR fails it
  */
-export function createFleet(t, { leads = {}, script = {}, config = {}, repo: repoOptions = {}, setup = '', install } = {}) {
+export function createFleet(t, { leads = {}, script = {}, config = {}, repo: repoOptions = {}, setup = '', install, trouble = false } = {}) {
   const world = createWorld({ label: t.name });
   const repo = createRepo(world, repoOptions);
   const origin = path.join(world.dir, 'origin.git');
@@ -165,6 +166,8 @@ export function createFleet(t, { leads = {}, script = {}, config = {}, repo: rep
   t.after(() => {
     try {
       codex.assertClean();
+      const errors = fs.existsSync(file('events')) ? fleet.events('WATCHDOG_ERROR') : [];
+      if (errors.length > 0 && !trouble) throw new Error(`the watchdog was in trouble: ${JSON.stringify(errors.map((event) => event.payload))}`);
       if (refs() !== before) throw new Error('something was pushed to origin');
       if (repo.git('rev-parse', repo.branch) !== repo.head) throw new Error(`something moved ${repo.branch}`);
     } finally {

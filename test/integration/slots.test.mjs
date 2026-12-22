@@ -28,6 +28,27 @@ test('two leads work at the same time, and the third waits for a slot', needsTmu
   assert.equal((await fleet.event('FLEET_DRAINED')).payload.counts.done, 3);
 });
 
+test('six leads that start together in one repo do not get in each other\'s way', needsTmux, async (t) => {
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const talk = Array.from({ length: 5 }, (_, i) => ({ tool: 'soma_checkpoint', args: { note: `step ${i}` } }));
+  const fleet = createFleet(t, {
+    config: { max_leads: 6, tick_ms: 10, meter_interval_s: 0.05 },
+    leads: Object.fromEntries(ids.map((id) => [id, [[started, harness(), ...talk, change(id), completed()]]])),
+  });
+  await fleet.enqueue(...ids);
+  await fleet.up();
+  await Promise.all(ids.map((id) => fleet.until(id, 'done', { timeout: 90_000 })));
+  for (const id of ids) {
+    assert.deepEqual(fleet.commits(id), [`feat: add ${id}`]);
+    assert.deepEqual(fleet.events(null, id).map((event) => event.type), [
+      'SPAWNED', 'STARTED', 'HARNESS', ...talk.map(() => 'MILESTONE'), 'COMPLETED', 'VERIFY', 'WRITEBACK_OK',
+    ]);
+  }
+  await fleet.event('FLEET_DRAINED');
+  const all = fleet.events().map((event) => event.id);
+  assert.equal(new Set(all).size, all.length, 'every event has an id of its own');
+});
+
 test('a resumed lead goes before tasks that were never started', needsTmux, async (t) => {
   const fleet = createFleet(t, {
     config: { max_leads: 1, blocked_slot_minutes: 0.005 },

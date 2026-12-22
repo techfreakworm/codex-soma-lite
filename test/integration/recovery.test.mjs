@@ -35,6 +35,21 @@ test('`up` twice still means one watchdog', needsTmux, async (t) => {
   assert.deepEqual([others, watchdogs()], [[], [first]]);
 });
 
+test('a second watchdog or a second runner for a lead refuses to start', needsTmux, async (t) => {
+  const fleet = createFleet(t, { leads: { a: [[started, harness(), { hold: 'end' }, change('a'), completed()]] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.event('HARNESS', 'a');
+  for (const args of [['watchdog'], ['runner', 'a']]) {
+    const { code, signal } = await fleet.cli(args, { expect: null, timeout: 15_000 });
+    assert.ok(code > 0 && signal === null, `codex-soma ${args.join(' ')} exited ${code ?? signal}`);
+  }
+  assert.equal(fleet.codex.invocations({ lead: 'a' }).length, 1);
+  fleet.codex.release('end');
+  await fleet.until('a', 'done');
+  assert.equal(fleet.events('LEAD_DEAD').length, 0, 'the first runner was not disturbed');
+});
+
 test('`down --all` stops the leads too, and `up` continues them on their threads', needsTmux, async (t) => {
   const fleet = createFleet(t, { leads: { a: [[started, harness(), change('a'), { sh: 'linger here' }], [change('b'), completed()]] } });
   await fleet.enqueue('a');

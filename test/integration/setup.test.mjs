@@ -14,17 +14,19 @@ const failedSetup = async (fleet, id = 'a') => {
   return event.payload;
 };
 
-test('setup runs once, before the first turn, in the worktree and outside the sandbox', needsTmux, async (t) => {
+test('setup runs once per worktree, before the first turn and outside the sandbox', needsTmux, async (t) => {
   const fleet = createFleet(t, {
+    config: { blocked_slot_minutes: 0.005 }, // so that the second turn belongs to a second runner
     repo: { files: { '.gitignore': 'node_modules/\n' } },
     setup: 'mkdir node_modules && echo "$PWD ${CODEX_SANDBOX:-no sandbox}" >> node_modules/log && echo installed',
     leads: { a: [[{ sh: 'cat node_modules/log' }, started, harness(), ask('Go on?')], [change('a'), completed()]] },
   });
   await fleet.enqueue('a');
   await fleet.up();
-  await fleet.until('a', 'waiting');
+  await fleet.until('a', 'parked');
   await fleet.cli(['answer', 'a', 'yes']);
   await fleet.until('a', 'done');
+  assert.equal(fs.readFileSync(`${fleet.worktree('a')}/node_modules/log`, 'utf8').split('\n').length, 2, 'one line: it ran once');
   const [{ output }] = fleet.codex.log('shell');
   assert.equal(output, `${fleet.worktree('a')} no sandbox\n`, 'the lead found its work, done once');
   assert.match(fs.readFileSync(fleet.file('logs/a.setup.log'), 'utf8'), /installed/);

@@ -11,6 +11,7 @@
 //
 //   { "leads": { "<lead id, or orch>": [ turn, turn, { "repeat": turn } ] }, "login": true, "version": "0.174.0" }
 //
+// `"rollout": false` writes no rollout files, for the day Codex moves them.
 // The n-th `exec` for a lead plays its n-th turn; `repeat` plays for every later one. A turn is a list of steps:
 //   { tool, args }              call a bus tool                  { sh }        run a shell command in the cwd
 //   { write: { path: text } }   write files                      { commit, files }  write, git add, git commit
@@ -21,6 +22,7 @@
 //   { rate: { primary, secondary } }   rate limits to report from now on
 //   { fail: kind or text }      end the turn the way Codex does when the provider fails; see FAILURES
 //   { exit: code }  { kill: signal }   die without finishing the turn
+//   { deaf: true }              ignore SIGINT from now on
 // Every step that is a model reply (tool, sh, write, commit, say) costs one model request, as in Codex.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -379,6 +381,7 @@ class Rollout {
   }
 
   write(type, payload) {
+    if (script.rollout === false) return;
     fs.appendFileSync(this.file, `${JSON.stringify({ timestamp: new Date().toISOString(), ordinal: this.ordinal, type, payload })}\n`);
     this.ordinal += 1;
   }
@@ -602,6 +605,11 @@ class Turn {
       return undefined;
     }
     if (step.fail) return this.fail(step.fail);
+    if (step.deaf) {
+      process.removeAllListeners('SIGINT');
+      process.on('SIGINT', () => log('ignored', { signal: 'SIGINT' }));
+      return undefined;
+    }
     if (step.exit !== undefined) return finish(step.exit);
     if (step.kill) {
       process.removeAllListeners(step.kill);

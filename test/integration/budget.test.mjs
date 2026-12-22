@@ -98,6 +98,33 @@ test('the runner stops an expensive lead even when no watchdog is there', needsT
   await fleet.ended(/ exec |linger/);
 });
 
+test('a codex that ignores SIGINT is killed after stop_grace_s, and so is what it left running', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    config: { ...only({ tokens: 10_000 }), stop_grace_s: 1 },
+    leads: { a: [[started, harness(), { deaf: true }, spend(30_000), { sh: 'linger here' }]] },
+  });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.lingering('here');
+  assert.equal((await fleet.until('a', 'parked')).reason, 'budget');
+  assert.deepEqual(fleet.processes(/ exec |linger/), [], 'all gone before the row says so');
+  assert.equal(fleet.codex.log('ignored').length, 1, 'it was asked first');
+  assert.equal(fleet.codex.log('end').length, 0);
+});
+
+test('without a rollout the meter uses what codex says at the end of a turn, and reports that once', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    config: only({ tokens: 10_000 }),
+    script: { rollout: false },
+    leads: { a: [[started, harness(), spend(30_000)]] },
+  });
+  await fleet.enqueue('a');
+  await fleet.up();
+  assert.equal((await fleet.until('a', 'parked')).reason, 'budget');
+  assert.equal(fleet.events('METER_BLIND', 'a').length, 1);
+  assert.ok(fleet.usage('a').est_tokens >= 30_000, 'never a silent zero');
+});
+
 for (const [cap, value, steps] of [
   ['requests', 6, Array.from({ length: 8 }, () => report('MILESTONE', { note: 'one more' }))],
   ['active_minutes', 0.02, []],

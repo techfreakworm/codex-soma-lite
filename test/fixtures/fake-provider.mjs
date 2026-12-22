@@ -8,7 +8,8 @@
 //   await provider.close();
 //
 // A script is a list of replies, one per model request, or a function (body, index) => reply. A reply is one of:
-//   { js }              JavaScript for Codex's code-mode `exec` tool, the only way gpt-6 models call tools
+//   { js }              JavaScript for Codex's code-mode `exec` tool, the way gpt-6 models run commands and most tools
+//   { tool, args }      a direct call of a bus tool; needs `features.code_mode.direct_only_tool_namespaces`
 //   { text }            a final assistant message, which ends the turn
 //   { status, body }    an HTTP error
 //   { hang: true }      no answer at all
@@ -38,10 +39,11 @@ export const run = (command, { yieldMs = 20_000 } = {}) => ({
     + 'text(r.output); text("exit=" + r.exit_code);',
 });
 
-/** The model calls one bus tool and sees the raw result. */
-export const callTool = (tool, args = {}, server = 'codex_soma') => ({
-  js: `text(await tools.mcp__${server}__${tool}(${JSON.stringify(args)}));`,
-});
+/** The model calls one bus tool directly, as leads and the headless orchestrator can. */
+export const callTool = (tool, args = {}) => ({ tool, args });
+
+/** The same from inside a script. Without our settings, this is the only way to reach a bus tool. */
+export const callInScript = (tool, args = {}) => ({ js: `text(await tools.mcp__codex_soma__${tool}(${JSON.stringify(args)}));` });
 
 /** The model says something and ends its turn. */
 export const say = (text) => ({ text });
@@ -66,12 +68,15 @@ function stream(res, name, index, reply) {
   res.writeHead(200, { 'content-type': 'text/event-stream', ...rateHeaders({ ...DEFAULT_RATE, ...reply.rate }) });
   const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
   const id = `resp_${name}_${index}`;
-  const item = reply.js !== undefined
-    ? { type: 'custom_tool_call', id: `ctc_${name}_${index}`, call_id: `call_${name}_${index}`, name: 'exec', input: reply.js, status: 'completed' }
-    : {
-      type: 'message', id: `msg_${name}_${index}`, role: 'assistant', status: 'completed',
-      content: [{ type: 'output_text', text: reply.text ?? '', annotations: [] }],
-    };
+  const call = { call_id: `call_${name}_${index}`, status: 'completed' };
+  let item = {
+    type: 'message', id: `msg_${name}_${index}`, role: 'assistant', status: 'completed',
+    content: [{ type: 'output_text', text: reply.text ?? '', annotations: [] }],
+  };
+  if (reply.js !== undefined) item = { type: 'custom_tool_call', id: `ctc_${name}_${index}`, name: 'exec', input: reply.js, ...call };
+  if (reply.tool !== undefined) {
+    item = { type: 'function_call', id: `fc_${name}_${index}`, namespace: 'mcp__codex_soma', name: reply.tool, arguments: JSON.stringify(reply.args), ...call };
+  }
   send('response.created', { response: { id } });
   send('response.output_item.done', { output_index: 0, item });
   send('response.completed', {
@@ -154,5 +159,11 @@ export async function startProvider() {
 export function toolOutputs(body) {
   return (body?.input ?? []).filter((item) => String(item.type).endsWith('_output')).map((item) => (
     typeof item.output === 'string' ? item.output : item.output.map((part) => part.text ?? '').join('')
-  ).replace(/^Script completed\nWall time [\d.]+ seconds\nOutput:\n/, ''));
+  ).replace(/^(Script completed\n)?Wall time:? [\d.]+ seconds\nOutput:\n?/, ''));
+}
+
+/** The names of the bus tools that are described in this request, or null when only the server's name is there. */
+export function offeredTools(body) {
+  const groups = body.input.filter((item) => item.type === 'additional_tools').flatMap((item) => item.tools);
+  return groups.find((group) => group.name === 'mcp__codex_soma')?.tools.map((tool) => tool.name) ?? null;
 }

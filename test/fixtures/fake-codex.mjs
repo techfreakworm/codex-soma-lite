@@ -188,8 +188,8 @@ function parse(argv, table, { commands = [], max = Infinity, trailing = false } 
 
 // The features our command lines name. Codex refuses names it doesn't know, so the fake does too.
 export const FEATURES = [
-  'apps', 'browser_use', 'computer_use', 'goals', 'hooks', 'image_generation', 'memories', 'multi_agent', 'plugins',
-  'unbounded_connection_retries', 'unified_exec',
+  'apps', 'browser_use', 'computer_use', 'goals', 'hooks', 'image_generation', 'memories', 'multi_agent', 'network_proxy', 'plugins',
+  'sleep_tool', 'unbounded_connection_retries', 'unified_exec',
 ];
 
 /** The configuration that -c, --enable and --disable add up to. */

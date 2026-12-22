@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { killTmux, needsTmux, sleep, tmux, uniqueSocket, waitFor } from '../helpers.mjs';
-import { callTool, say, startProvider, toolOutputs } from '../fixtures/fake-provider.mjs';
+import { callInScript, say, startProvider, toolOutputs } from '../fixtures/fake-provider.mjs';
 import { needsCodex, realFleet } from './support.mjs';
 
 const provider = await startProvider();
@@ -26,8 +26,8 @@ test('the real TUI adopts the fleet, is woken by a typed line, and never while a
   provider.script('desk', (body) => {
     const words = lastWords(body);
     const answered = body.input.at(-1).type?.endsWith('_output');
-    if (words.includes('take over the fleet') && !answered) return callTool('soma_adopt');
-    if (words.includes('look around') && !answered) return callTool('soma_status');
+    if (words.includes('take over the fleet') && !answered) return callInScript('soma_adopt');
+    if (words.includes('look around') && !answered) return callInScript('soma_status');
     return say(`heard: ${words.slice(0, 60)}`);
   });
   const woken = () => provider.requests('desk').filter((body) => lastWords(body).startsWith('[codex-soma]')).length;

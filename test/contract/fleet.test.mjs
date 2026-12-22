@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BUS, isAlive, needsTmux, waitFor } from '../helpers.mjs';
-import { PROVIDER_ERRORS, callTool, run, say, startProvider, toolOutputs } from '../fixtures/fake-provider.mjs';
+import { PROVIDER_ERRORS, callInScript, callTool, offeredTools, run, say, startProvider, toolOutputs } from '../fixtures/fake-provider.mjs';
 import { CODEX, STUB_BUS, askAppServer, needsCodex, overrides, realFleet, rollout, start, threadOf } from './support.mjs';
 
 const provider = await startProvider();
@@ -40,6 +40,7 @@ test('K1, K10: a lead starts, asks, is resumed, commits signed work and passes t
   assert.equal(requests.length, 8, 'as many requests as the script has replies');
   const instructions = fs.readFileSync(fleet.file('leads/a/instructions.md'), 'utf8');
   for (const [i, body] of requests.entries()) assert.equal(copies(body, instructions), 1, `request ${i} has the contract once, byte for byte`);
+  assert.deepEqual(offeredTools(requests[0]), ['soma_ask', 'soma_checkpoint', 'soma_report', 'soma_task'], 'the lead sees its tools from the first request on');
   assert.equal(copies(requests[0], '> - starts with a dash\n> and has "quotes" and a \\ backslash'), 1);
   assert.match(JSON.stringify(requests.at(-1)), /ANSWER to question \S+: -call it a/);
 
@@ -244,7 +245,7 @@ test('K8: a refused connection is retried until the provider is back', needs, as
 test('K11: an interactive session holds the lease by its thread id', needs, async (t) => {
   const fleet = realFleet(t, provider, { replies: [] });
   const session = async (name, args = {}) => {
-    provider.script(name, [callTool('soma_adopt', args), say('ok')]);
+    provider.script(name, [callInScript('soma_adopt', args), say('ok')]);
     const ended = await start(CODEX, ['exec', '--json', '--ignore-user-config', '--skip-git-repo-check', ...provider.flags(name), '-m', 'gpt-6-luna', '-c', 'approval_policy="never"',
       '-c', `mcp_servers.codex_soma={command="${process.execPath}",args=["${BUS}"],env={CODEX_SOMA_HOME="${fleet.world.home}"},required=true,default_tools_approval_mode="approve"}`, '--', 'go'],
     { cwd: fleet.world.dir, env: fleet.world.env }).ended;
@@ -278,9 +279,8 @@ test('the headless orchestrator and two leads, all on the real codex', needs, as
       if (who !== 'orch') return scripts[who][turn];
       if (turn === 0) return callTool('soma_enqueue', { tasks: [task('a'), task('b')] });
       // Every later turn: read the inbox, try to answer, say goodbye.
-      const own = text.lastIndexOf('soma_inbox, which has') > text.lastIndexOf('custom_tool_call_output') ? 0 : body.input.toReversed().findIndex((item) => item.role === 'user');
-      if (own === 0) return callTool('soma_inbox');
-      return body.input.slice(-own).filter((item) => item.type === 'custom_tool_call').length < 2 ? callTool('soma_answer', { lead: 'a', answer: 'a will do' }) : say('dealt with');
+      const calls = body.input.slice(body.input.findLastIndex((item) => item.role === 'user')).filter((item) => item.type === 'function_call').length;
+      return [callTool('soma_inbox'), callTool('soma_answer', { lead: 'a', answer: 'a will do' })][calls] ?? say('dealt with');
     },
   });
   await fleet.up();

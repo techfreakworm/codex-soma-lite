@@ -1,0 +1,562 @@
+#!/usr/bin/env node
+// The operator's side of codex-soma. `codex-soma help` lists the commands; docs/plan.md §8.3 has the exit codes.
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { BUS } from '../lib/agent.mjs';
+import { parseBacklog } from '../lib/backlog.mjs';
+import { createControls } from '../lib/bus.mjs';
+import { plain, run } from '../lib/codex.mjs';
+import { loadConfig } from '../lib/config.mjs';
+import { composeDigest, writeDigest } from '../lib/digest.mjs';
+import { allEvents, appendEvent } from '../lib/events.mjs';
+import { readFleet } from '../lib/fleet.mjs';
+import { isAlive, pidStart, readJson, sameStart, withLock, writeJsonAtomic } from '../lib/fsutil.mjs';
+import { isStale, readLease } from '../lib/lease.mjs';
+import { runOrch } from '../lib/orch-runner.mjs';
+import { SomaError, ensureTree, paths, resolveHome } from '../lib/paths.mjs';
+import { runLead } from '../lib/runner.mjs';
+import { createTmux, serviceEnv } from '../lib/tmux.mjs';
+import { runGate } from '../lib/verify.mjs';
+import { defaultDeps, loop, tick } from '../lib/watchdog.mjs';
+
+const SELF = fileURLToPath(import.meta.url);
+const TESTED_CODEX = '0.174.';
+const env = process.env;
+const say = (text = '') => process.stdout.write(`${text}\n`);
+const warn = (text) => process.stderr.write(`${text}\n`);
+const oneLine = (text) => plain(text).replace(/\s+/g, ' ').trim();
+const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+const HELP = `codex-soma <command>
+
+Set up
+  init [--register]              make the state root; --register also adds the bus to your own codex config
+  doctor                         check everything a lead depends on
+
+Run
+  up | down [--all]              start or stop the watchdog; --all also ends the orchestrator and every lead
+  orch "<instruction>"           start the headless orchestrator, or tell the running one something
+       [--new] [--force]         with an empty memory; although another session holds the fleet
+  orch --stop                    end it
+  tell "<message>"               tell the orchestrator something
+  enqueue --file tasks.json      queue tasks from a JSON list
+  enqueue --markdown FILE --repo KEY
+
+Look
+  status [--json]                the fleet at a glance
+  events [--lines N] [--follow]  what happened
+  digest [--write]               what is done and what needs you
+  peek ID [--lines N]            the last output of a lead, or of "orch" or "watchdog"
+  attach ID                      watch it live; Ctrl-b d leaves
+
+Act
+  answer ID "<text>"             answer a lead's question
+  send ID "<text>"               give a lead an order
+  kill ID ["<reason>"]           stop a lead; its worktree and branch stay
+  resume ID ["<note>"]           continue a failed, killed or parked lead
+  budget ID [--tokens N] [--requests N] [--active-minutes N]     new caps, not increases
+  queue [status|pause|resume] ["<reason>"]
+
+Exit codes: 0 done, 1 wrong usage, 2 this machine or its settings are not ready, 3 refused in the present state.`;
+
+const usage = (message) => new SomaError('E_USAGE', `${message}. See codex-soma help`);
+
+/** Parsed options and positionals, or a usage error. `names` are the positionals; those ending in "?" are optional. */
+function read(args, names, options = {}) {
+  const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
+  const required = names.filter((name) => !name.endsWith('?'));
+  if (positionals.length < required.length) throw usage(`${required[positionals.length]} is missing`);
+  if (positionals.length > names.length) throw usage(`"${positionals[names.length]}" is one argument too many. Put text in quotes`);
+  return { ...values, ...Object.fromEntries(names.map((name, i) => [name.replace('?', ''), positionals[i]])) };
+}
+
+const FLAG = { type: 'boolean' };
+const TEXT = { type: 'string' };
+const wholeNumber = (value, name) => {
+  if (value === undefined) return undefined;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) throw usage(`--${name} needs a number above 0, got "${value}"`);
+  return n;
+};
+
+// ---------------------------------------------------------------------------------------------------------- the machine
+
+const homeOf = () => resolveHome(env);
+const socketOf = () => env.CODEX_SOMA_TMUX_SOCKET || 'codex_soma';
+const tmuxOf = () => createTmux({ socket: socketOf() });
+const controls = () => createControls({ home: homeOf(), by: 'operator' });
+const codexHome = () => env.CODEX_HOME || join(env.HOME || homedir(), '.codex');
+
+/** Is the process that wrote this record still there? */
+const lives = (record) => {
+  if (!record?.pid || !isAlive(record.pid)) return false;
+  const start = pidStart(record.pid);
+  return start !== null && sameStart(start, record.start);
+};
+const recordOf = (file) => readJson(file, { missing: null });
+
+async function until(check, seconds) {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await delay(50)) if (await check()) return true;
+  return false;
+}
+
+/** Start one of our own commands in its session. */
+function startSession(name, args) {
+  const home = homeOf();
+  return tmuxOf().newSession({
+    name, cwd: home, env: serviceEnv(env, { home, socket: socketOf() }), argv: [process.execPath, SELF, ...args], log: paths(home).log(name),
+  });
+}
+
+// --------------------------------------------------------------------------------------------------------------- set up
+
+function init(args) {
+  const { register } = read(args, [], { register: FLAG });
+  const p = ensureTree(homeOf());
+  if (!existsSync(p.config)) {
+    writeJsonAtomic(p.config, { repos: {} });
+    say(`made ${p.home}`);
+    say(`Name your repositories in ${p.config}:\n  "repos": { "app": { "path": "/absolute/path", "base_branch": "main", "setup": "npm ci" } }`);
+  } else say(`${p.config} is already there and was not changed`);
+  return register ? registerBus() : 0;
+}
+
+/** One request to a codex app-server of our own, which is the supported way to change a codex setting. */
+function writeCodexConfig(edits) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('codex', ['app-server', '--listen', 'stdio://'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const end = (act) => { clearTimeout(timer); child.kill(); act(); };
+    const timer = setTimeout(() => end(() => reject(new SomaError('E_CODEX', 'codex did not confirm the change'))), 20_000);
+    const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+    child.on('error', (e) => end(() => reject(new SomaError('E_CODEX', `codex could not be started: ${e.message}`))));
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      const { id, error } = JSON.parse(line);
+      if (id === 1) {
+        send({ method: 'initialized' });
+        send({ id: 2, method: 'config/batchWrite', params: { edits } });
+      } else if (id === 2) end(() => (error ? reject(new SomaError('E_CODEX', `codex refused the change: ${error.message}`)) : resolve()));
+    });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'codex-soma', version: '0' }, capabilities: { experimentalApi: true } } });
+  });
+}
+
+async function registerBus() {
+  const file = join(codexHome(), 'config.toml');
+  const lines = () => (existsSync(file) ? readFileSync(file, 'utf8').split('\n') : []);
+  const before = new Set(lines());
+  const added = await run('codex', ['mcp', 'add', 'codex_soma', '--env', `CODEX_SOMA_HOME=${homeOf()}`, '--env', `CODEX_SOMA_TMUX_SOCKET=${socketOf()}`, '--', process.execPath, BUS]);
+  if (added.code !== 0) throw new SomaError('E_CODEX', `codex mcp add failed: ${added.stderr.trim()}`);
+  // `codex mcp add` can't express these. Without TMUX_PANE the bus never learns which pane it could wake.
+  const edit = (key, value) => ({ keyPath: `mcp_servers.codex_soma.${key}`, value, mergeStrategy: 'replace' });
+  await writeCodexConfig([edit('env_vars', ['TMUX', 'TMUX_PANE']), edit('tool_timeout_sec', 120)]);
+  say(`changed ${file}:`);
+  for (const line of lines()) if (line !== '' && !before.has(line)) say(`+ ${line}`);
+  say('Undo it with: codex mcp remove codex_soma');
+  say('Start interactive orchestrators with "codex --no-daemon", or the watchdog cannot wake them.');
+  return 0;
+}
+
+async function doctor(args) {
+  read(args, []);
+  const found = [];
+  const add = (state, name, detail) => found.push([state, name, detail]);
+  const major = Number(process.versions.node.split('.')[0]);
+  add(major >= 24 ? 'ok' : 'FAIL', 'node', `${process.versions.node}${major >= 24 ? '' : ', but 24 or later is needed'}`);
+
+  const version = (await run('codex', ['--version'])).stdout.match(/\d+\.\d+\.\d+\S*/)?.[0];
+  if (!version) add('FAIL', 'codex', 'not found on PATH');
+  else if (version.startsWith(TESTED_CODEX)) add('ok', 'codex', version);
+  else add('warn', 'codex', `${version}, but this was tested with ${TESTED_CODEX}x. Run "npm run test:contract" before you trust it with work`);
+  if (version) {
+    const login = await run('codex', ['login', 'status']);
+    add(login.code === 0 ? 'ok' : 'FAIL', 'codex login', login.code === 0 ? 'logged in' : 'not logged in; run "codex login"');
+  }
+  for (const [name, flag] of [['git', '--version'], ['tmux', '-V']]) {
+    const seen = await run(name, [flag]);
+    add(seen.code === 0 ? 'ok' : 'FAIL', name, seen.code === 0 ? oneLine(seen.stdout) : 'not found on PATH');
+  }
+  const notifier = process.platform === 'darwin' ? 'osascript' : 'notify-send';
+  const hasNotifier = (await run('/bin/sh', ['-c', `command -v ${notifier}`])).code === 0;
+  add(hasNotifier ? 'ok' : 'warn', 'notifications', hasNotifier ? notifier : `${notifier} is missing, so nothing will pop up`);
+
+  const p = ensureTree(homeOf());
+  const probe = join(p.home, 'state', 'doctor.lock');
+  try {
+    withLock(probe, () => {});
+    add('ok', 'state root', p.home);
+  } catch (e) {
+    add('FAIL', 'state root', e.message);
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+  let config = null;
+  try {
+    const loaded = loadConfig(p.home);
+    config = loaded.config;
+    add('ok', 'settings', existsSync(p.config) ? p.config : 'all defaults');
+    for (const warning of loaded.warnings) add('warn', 'settings', warning);
+  } catch (e) {
+    add('FAIL', 'settings', e.message);
+  }
+  if (config && Object.keys(config.repos).length === 0) add('warn', 'repos', `none named in ${p.config}, so nothing can be queued`);
+  for (const [key, repo] of Object.entries(config?.repos ?? {})) add(...await checkRepo(key, repo));
+
+  if (existsSync(join(codexHome(), 'AGENTS.md'))) add('note', 'AGENTS.md', `${join(codexHome(), 'AGENTS.md')} is read by every lead`);
+  const rules = join(codexHome(), 'rules');
+  const allowing = existsSync(rules) && readdirSync(rules).some((name) => name.endsWith('.rules') && /"allow"/.test(readFileSync(join(rules, name), 'utf8')));
+  if (allowing) add('note', 'rules', `${rules} lets commands out of the sandbox. Leads ignore these rules; your own sessions don't`);
+
+  for (const [state, name, detail] of found) say(`${state.padEnd(5)} ${name.padEnd(16)} ${detail}`);
+  const failed = found.filter(([state]) => state === 'FAIL').length;
+  say(failed === 0 ? '\nReady.' : `\n${failed} problem${failed === 1 ? '' : 's'} to fix first.`);
+  return failed === 0 ? 0 : 2;
+}
+
+async function checkRepo(key, { path, base_branch: base, setup }) {
+  const git = (...args) => run('git', ['-C', path, ...args]);
+  const name = `repo ${key}`;
+  if ((await git('rev-parse', '--git-dir')).code !== 0) return ['FAIL', name, `${path} is not a git repository`];
+  const format = (await git('rev-parse', '--show-ref-format')).stdout.trim();
+  if (format !== 'files' && !format.startsWith('--')) return ['FAIL', name, `keeps its refs as "${format}"; leads need: git refs migrate --ref-format=files`];
+  if ((await git('rev-parse', '--verify', '--quiet', `refs/heads/${base}`)).code !== 0) return ['FAIL', name, `has no local branch "${base}"; nothing is fetched, so create it`];
+  return ['ok', name, `${path}, from ${base}${setup ? `, setup: ${setup}` : ', no setup command'}`];
+}
+
+// ------------------------------------------------------------------------------------------------------------------ run
+
+const millions = (n) => `${Math.round(n / 100_000) / 10}M`;
+
+async function up(args) {
+  read(args, []);
+  const p = ensureTree(homeOf());
+  const { config, warnings } = loadConfig(p.home);
+  for (const warning of warnings) warn(`warning: ${warning}`);
+  if (lives(recordOf(p.watchdog))) {
+    say('the watchdog is already running');
+    return 0;
+  }
+  const largest = Math.max(...Object.values(config.budgets).map(({ tokens }) => tokens));
+  say(`At most ${config.max_leads} lead${config.max_leads === 1 ? '' : 's'} at a time. If all of them and the orchestrator used up their budgets: ${millions(config.max_leads * largest + config.orch.tokens)} tokens.`);
+  await tmuxOf().kill('watchdog');
+  const started = Date.now();
+  await startSession('watchdog', ['watchdog']);
+  if (!await until(() => (recordOf(p.watchdog)?.beat ?? 0) >= started, 15)) {
+    throw new SomaError('E_TMUX', `the watchdog did not come up:\n${await tmuxOf().capture('watchdog', 20) ?? ''}`);
+  }
+  say('the watchdog is running. Follow it with: codex-soma attach watchdog');
+  return 0;
+}
+
+async function down(args) {
+  const { all } = read(args, [], { all: FLAG });
+  const p = paths(homeOf());
+  const tmux = tmuxOf();
+  const was = await tmux.kill('watchdog');
+  await until(() => !lives(recordOf(p.watchdog)), 5);
+  say(was === 'absent' ? 'the watchdog was not running' : 'the watchdog is stopped');
+  const working = readFleet(p.home).tasks.map(({ id }) => ({ id, record: recordOf(p.lead(id).runner) })).filter(({ record }) => lives(record));
+  if (!all) {
+    if (working.length > 0) say(`${working.length} lead(s) go on unwatched: ${working.map(({ id }) => id).join(', ')}. Their budgets still hold. End them with: codex-soma down --all`);
+    else say('no lead is running, so nothing goes on unwatched');
+    return 0;
+  }
+  await stopOrch();
+  for (const { record } of working) process.kill(record.pid, 'SIGTERM'); // they interrupt codex and note that they were shut down
+  const { stop_grace_s } = loadConfig(p.home).config;
+  await until(() => working.every(({ record }) => !lives(record)), stop_grace_s + 10);
+  for (const { session } of await tmux.list() ?? []) if (session.startsWith('lead-')) await tmux.kill(session);
+  if (working.length > 0) say(`stopped ${working.map(({ id }) => id).join(', ')}. They continue after the next "codex-soma up"`);
+  return 0;
+}
+
+const tellOrch = (text) => appendEvent(homeOf(), 'fleet', { type: 'TELL', payload: { text } });
+
+async function stopOrch() {
+  const { orch } = paths(homeOf());
+  if (!lives(recordOf(orch.runner))) return false;
+  writeFileSync(orch.stop, '');
+  const gone = await until(() => !lives(recordOf(orch.runner)), loadConfig(homeOf()).config.stop_grace_s + 10);
+  await tmuxOf().kill('orch');
+  if (!gone) warn('the orchestrator did not stop by itself, so it was ended');
+  return true;
+}
+
+async function orch(args) {
+  const { stop, new: fresh, force, instruction } = read(args, ['instruction?'], { stop: FLAG, new: FLAG, force: FLAG });
+  const p = ensureTree(homeOf());
+  if (stop) {
+    say(await stopOrch() ? 'the orchestrator is stopped' : 'the orchestrator was not running');
+    return 0;
+  }
+  if (lives(recordOf(p.orch.runner))) {
+    if (fresh || force) throw new SomaError('E_BAD_STATE', 'the orchestrator is running. Stop it first: codex-soma orch --stop');
+    if (!instruction) throw usage('the orchestrator is already running; give it an instruction');
+    tellOrch(instruction);
+    say('passed on to the running orchestrator');
+    return 0;
+  }
+  const lease = readLease(p.home);
+  const mine = recordOf(p.orch.runner)?.session;
+  if (lease && lease.holder_id !== mine && !force && !isStale(lease, undefined, { staleMs: loadConfig(p.home).config.lease_stale_s * 1000 })) {
+    throw new SomaError('E_NOT_HOLDER', `the fleet is held by ${lease.holder_id} (${lease.kind}). Take it over with --force`);
+  }
+  if (instruction) tellOrch(instruction);
+  await tmuxOf().kill('orch');
+  await startSession('orch', ['orch-runner', ...(fresh ? ['--new'] : []), ...(force ? ['--force'] : [])]);
+  const ready = () => lives(recordOf(p.orch.runner)) && readLease(p.home)?.holder_id === recordOf(p.orch.runner).session;
+  if (!await until(ready, 15)) throw new SomaError('E_BAD_STATE', `the orchestrator did not come up:\n${await tmuxOf().capture('orch', 20) ?? ''}`);
+  say('the orchestrator is running. Follow it with: codex-soma attach orch');
+  return 0;
+}
+
+function tell(args) {
+  tellOrch(read(args, ['message']).message);
+  say(lives(recordOf(paths(homeOf()).orch.runner)) ? 'passed on' : 'noted. No headless orchestrator is running; start one with: codex-soma orch');
+  return 0;
+}
+
+function enqueue(args) {
+  const { file, markdown, repo } = read(args, [], { file: TEXT, markdown: TEXT, repo: TEXT });
+  if (Boolean(file) === Boolean(markdown)) throw usage('enqueue needs either --file or --markdown');
+  if (markdown && !repo) throw usage('--markdown needs --repo KEY');
+  let text;
+  try {
+    text = readFileSync(file ?? markdown, 'utf8');
+  } catch (e) {
+    throw usage(`${file ?? markdown} cannot be read: ${e.message}`);
+  }
+  let tasks;
+  if (markdown) {
+    const backlog = parseBacklog(text, { repo });
+    for (const { line, message } of backlog.errors) warn(`${markdown}, line ${line}: ${message}`);
+    tasks = backlog.tasks;
+  } else {
+    try {
+      tasks = JSON.parse(text);
+    } catch (e) {
+      throw usage(`${file} is not valid JSON: ${e.message}`);
+    }
+    if (!Array.isArray(tasks)) throw usage(`${file} must hold a list of tasks`);
+  }
+  ensureTree(homeOf());
+  const { added, skipped } = controls().enqueue({ tasks });
+  for (const id of added) say(`queued: ${id}`);
+  for (const { id, reason } of skipped) say(`skipped: ${id} (${reason})`);
+  if (added.length === 0) warn('nothing was queued');
+  return added.length > 0 ? 0 : 3;
+}
+
+// ----------------------------------------------------------------------------------------------------------------- look
+
+const ago = (ms) => {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  return s < 120 ? `${s} s ago` : s < 7200 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+};
+const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
+
+function whatAbout(lead, record) {
+  const { status, question, gate, reason, branch } = lead;
+  if (question) return `asks: ${oneLine(question.text)}`;
+  if (status === 'done') return `${branch}, ${gate?.verify?.status === 'none' ? 'not verified' : `checks ${gate?.verify?.status ?? 'unknown'}${gate?.verify?.source === 'lead' ? ' (lead-proposed)' : ''}`}`;
+  if (status === 'completing') return 'being checked';
+  if (status === 'running') return lives(record) ? `${record.phase}, last output ${ago(record.last_event_at ?? record.beat)}` : 'its runner is gone';
+  return reason ? oneLine(reason) : '';
+}
+
+function status(args) {
+  const { json } = read(args, [], { json: FLAG });
+  const now = controls().status();
+  if (json) {
+    say(JSON.stringify(now, null, 2));
+    return 0;
+  }
+  const p = paths(homeOf());
+  const dog = recordOf(p.watchdog);
+  const pause = now.paused ? recordOf(p.queuePaused) : null;
+  const rows = [
+    ['state root', p.home],
+    ['watchdog', lives(dog) ? `running, last tick ${ago(dog.beat)}` : 'not running; start it with: codex-soma up'],
+    ['orchestrator', now.lease ? `${now.lease.kind}, ${now.lease.stale ? 'silent since' : 'last seen'} ${ago(now.lease.heartbeat_at)}` : 'none'],
+    ['queue', now.paused ? `PAUSED${pause?.reason ? `: ${oneLine(pause.reason)}` : ''}` : 'open'],
+    ['usage limit', now.frozen_until ? `no new leads until ${clock(now.frozen_until)}` : 'fine'],
+    ['slots', `${now.slots.used} of ${now.slots.max}`],
+  ];
+  for (const [name, value] of rows) say(`${name.padEnd(13)} ${value}`);
+  if (now.leads.length === 0) {
+    say('\nNothing is queued.');
+    return 0;
+  }
+  const table = now.leads.map((lead) => [lead.id, lead.status, lead.harness ?? '-', `${lead.budget.pct} %`, clip(whatAbout(lead, recordOf(p.lead(lead.id).runner)), 100)]);
+  table.unshift(['ID', 'STATUS', 'HARNESS', 'BUDGET', '']);
+  const widths = [0, 1, 2, 3].map((i) => Math.max(...table.map((row) => row[i].length)));
+  say();
+  for (const row of table) say(row.map((cell, i) => (i < 4 ? cell.padEnd(widths[i]) : cell)).join('  ').trimEnd());
+  if (now.finished_not_shown) say(`and ${now.finished_not_shown} older finished ones`);
+  return 0;
+}
+
+const gist = ({ payload }) => {
+  const known = ['text', 'question', 'note', 'summary', 'message', 'plan_summary', 'error', 'reasons', 'reason'].find((key) => payload[key]);
+  return clip(oneLine(known ? [].concat(payload[known]).join(' · ') : JSON.stringify(payload)), 200);
+};
+const showEvent = (event) => say(`${new Date(event.ts).toISOString().slice(0, 19)}Z  ${event.type.padEnd(14)} ${(event.lead ?? 'fleet').padEnd(12)} ${gist(event)}`);
+
+async function events(args) {
+  const { lines, follow } = read(args, [], { lines: TEXT, follow: FLAG });
+  const home = homeOf();
+  const shown = new Set();
+  const show = (list) => { for (const event of list) if (!shown.has(event.id)) { shown.add(event.id); showEvent(event); } };
+  const all = allEvents(home);
+  for (const { id } of all) shown.add(id);
+  const last = all.slice(-(wholeNumber(lines, 'lines') ?? 40));
+  for (const { id } of last) shown.delete(id);
+  show(last);
+  while (follow) {
+    await delay(1000);
+    show(allEvents(home));
+  }
+  return 0;
+}
+
+function digest(args) {
+  const { write } = read(args, [], { write: FLAG });
+  const home = homeOf();
+  const text = composeDigest({ fleet: readFleet(home), events: allEvents(home), now: Date.now() });
+  if (write) say(writeDigest(home, text, Date.now()));
+  else process.stdout.write(text);
+  return 0;
+}
+
+const sessionOf = (id) => (id === 'orch' || id === 'watchdog' ? id : `lead-${id}`);
+
+async function peek(args) {
+  const { ID, lines } = read(args, ['ID'], { lines: TEXT });
+  const n = wholeNumber(lines, 'lines') ?? 60;
+  const screen = await tmuxOf().capture(sessionOf(ID), n);
+  const text = screen ?? controls().transcript({ lead: ID, lines: Math.min(n, 400) }).text;
+  say(text.trimEnd().split('\n').slice(-n).join('\n'));
+  return 0;
+}
+
+async function attach(args) {
+  const { ID } = read(args, ['ID']);
+  const tmux = tmuxOf();
+  if (!(await tmux.list() ?? []).some(({ session }) => session === sessionOf(ID))) throw new SomaError('E_BAD_STATE', `there is no session for "${ID}"`);
+  const [program, ...rest] = tmux.attachArgv(sessionOf(ID));
+  return new Promise((resolve) => { spawn(program, rest, { stdio: 'inherit', env: { ...env, TMUX: '' } }).on('close', (code) => resolve(code ?? 1)); });
+}
+
+// ------------------------------------------------------------------------------------------------------------------ act
+
+function act(name, names, report) {
+  return (args) => {
+    const { ID: lead, ...rest } = read(args, ['ID', ...names]);
+    say(report(lead, controls()[name]({ lead, ...rest })));
+    return 0;
+  };
+}
+
+function budget(args) {
+  const { ID: lead, ...given } = read(args, ['ID'], { tokens: TEXT, requests: TEXT, 'active-minutes': TEXT });
+  const caps = Object.fromEntries(Object.entries(given).map(([name, value]) => [name.replace('-', '_'), wholeNumber(value, name)]));
+  if (Object.values(caps).every((value) => value === undefined)) throw usage('give at least one of --tokens, --requests and --active-minutes');
+  const { budget: now, still_spent: spent } = controls().budget({ lead, ...caps });
+  say(`${lead} may now use ${now.tokens || 'any number of'} tokens, ${now.requests || 'any number of'} requests and ${now.active_minutes || 'any number of'} minutes${spent ? ', which it already has. Raise it further' : ''}`);
+  return 0;
+}
+
+function queue(args) {
+  const { action = 'status', reason } = read(args, ['action?', 'reason?']);
+  if (!['status', 'pause', 'resume'].includes(action)) throw usage(`queue knows status, pause and resume, not "${action}"`);
+  say(controls().queue({ action, reason }).paused ? 'the queue is paused. Running leads go on' : 'the queue is open');
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------------------- our own processes
+
+/** For commands that run in a session: it can be closed while we still write to it. */
+const survivePane = () => { for (const stream of [process.stdout, process.stderr]) stream.on('error', () => {}); };
+
+async function runner(args) {
+  survivePane();
+  say(`the lead's runner ended: ${await runLead({ home: homeOf(), id: read(args, ['ID']).ID })}`);
+  return 0;
+}
+
+async function gate(args) {
+  await runGate({ home: homeOf(), id: read(args, ['ID']).ID });
+  return 0;
+}
+
+async function watchdog(args) {
+  survivePane();
+  const { once } = read(args, [], { once: FLAG });
+  const p = ensureTree(homeOf());
+  const deps = defaultDeps({ home: p.home, env });
+  if (!once) {
+    await loop(deps);
+    return 0;
+  }
+  const { actions, errors } = await withLock(p.watchdogLock, () => tick(deps), { timeoutMs: 1000 });
+  for (const action of actions) say(action);
+  for (const { phase, lead, error } of errors) warn(`${phase}${lead ? ` (${lead})` : ''}: ${error}`);
+  return 0;
+}
+
+async function orchRunner(args) {
+  survivePane();
+  const { new: fresh, force } = read(args, [], { new: FLAG, force: FLAG });
+  ensureTree(homeOf());
+  const ended = await runOrch({ home: homeOf(), fresh, force });
+  say(`the orchestrator ended: ${ended}`);
+  return ended === 'refused' ? 3 : ended === 'failed' ? 1 : 0;
+}
+
+const COMMANDS = {
+  init, doctor, up, down, orch, tell, enqueue, status, events, digest, peek, attach, budget, queue, runner, gate, watchdog,
+  'orch-runner': orchRunner,
+  answer: act('answer', ['answer'], (lead, { status: now }) => `answered. ${lead} is ${now}`),
+  send: act('send', ['message'], (lead, { status: now }) => `sent. ${lead} is ${now}`),
+  kill: (args) => act('kill', ['reason?'], (lead, { status: now }) => (now === 'killed' ? `${lead} is stopped` : `${lead} is being stopped`))(args.length === 1 ? [...args, 'stopped by the operator'] : args),
+  resume: act('resume', ['note?'], (lead) => `${lead} is back in the queue`),
+  help: () => { say(HELP); return 0; },
+};
+
+const EXIT = {
+  1: ['E_USAGE', 'E_BAD_ARGUMENT', 'E_UNKNOWN_LEAD', 'E_BAD_ID'],
+  2: ['E_HOME_RELATIVE', 'E_CONFIG_JSON', 'E_CONFIG_INVALID', 'E_CORRUPT', 'E_ENV', 'E_TMUX', 'E_TMUX_SOCKET', 'E_LOCK_UNSUPPORTED', 'E_CODEX'],
+};
+
+async function main([name = 'help', ...args]) {
+  if (name === '--version' || name === '-v') {
+    say(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+    return 0;
+  }
+  const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : name === '--help' || name === '-h' ? COMMANDS.help : null;
+  if (!command) {
+    warn(`there is no command "${name}". See codex-soma help`);
+    return 1;
+  }
+  try {
+    return await command(args);
+  } catch (e) {
+    if (e.code?.startsWith?.('ERR_PARSE_ARGS')) {
+      warn(`${e.message.split('. ')[0]}. See codex-soma help`);
+      return 1;
+    }
+    if (!(e instanceof SomaError)) {
+      warn(e.stack ?? String(e));
+      return 1;
+    }
+    warn(e.message);
+    return Number(Object.keys(EXIT).find((code) => EXIT[code].includes(e.code)) ?? 3);
+  }
+}
+
+process.exit(await main(process.argv.slice(2)));

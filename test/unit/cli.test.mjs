@@ -1,0 +1,202 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { CLI, createRepo, createWorld, needsTmux, waitFor } from '../helpers.mjs';
+import { run } from '../../lib/codex.mjs';
+import { appendEvent, readStream } from '../../lib/events.mjs';
+import { getRow, readFleet, updateFleet } from '../../lib/fleet.mjs';
+import { readJson, writeJsonAtomic } from '../../lib/fsutil.mjs';
+import { pending } from '../../lib/mailbox.mjs';
+import { paths } from '../../lib/paths.mjs';
+import { createTmux } from '../../lib/tmux.mjs';
+
+/** A world with one repository in its config and a `codex` that answers what the CLI asks it. */
+function scene(t, settings = {}) {
+  const w = createWorld({ t, label: 'cli' });
+  const p = paths(w.home);
+  const repo = createRepo(w);
+  writeJsonAtomic(p.config, { ...settings, repos: { app: { path: repo.dir } } });
+  fs.writeFileSync(path.join(w.bin, 'codex'), `#!${process.execPath}
+const fs = require('node:fs'); const args = process.argv.slice(2); const config = process.env.CODEX_HOME + '/config.toml';
+fs.appendFileSync(${JSON.stringify(path.join(w.dir, 'codex-calls'))}, JSON.stringify(args) + '\\n');
+if (args[0] === '--version') console.log('codex-cli 0.174.0');
+if (args[0] === 'login') console.log('Logged in using ChatGPT');
+if (args[0] === 'mcp') fs.appendFileSync(config, '[mcp_servers.codex_soma]\\n');
+if (args[0] === 'app-server') require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line); if (m.id === undefined) return;
+  if (m.method === 'config/batchWrite') for (const e of m.params.edits) fs.appendFileSync(config, e.keyPath + ' = ' + JSON.stringify(e.value) + '\\n');
+  console.log(JSON.stringify({ id: m.id, result: { status: 'ok' } }));
+});
+`, { mode: 0o755 });
+  const cli = async (...args) => {
+    const { code, stdout, stderr } = await run(process.execPath, [CLI, ...args], { env: w.env, cwd: w.dir, timeoutMs: 30_000 });
+    return { code, out: stdout, err: stderr };
+  };
+  const ok = async (...args) => { const r = await cli(...args); assert.equal(r.code, 0, `${args.join(' ')}: ${r.err}`); return r.out; };
+  const file = (name, text) => { fs.writeFileSync(path.join(w.dir, name), text); return name; };
+  return { w, p, repo, cli, ok, file, row: (id) => getRow(readFleet(w.home), id), set: (id, change) => updateFleet(w.home, (fleet) => { Object.assign(getRow(fleet, id), change); }) };
+}
+const TASKS = JSON.stringify([{ id: 'a', title: 'First', repo: 'app', brief: 'Do it.' }, { id: 'b', title: 'Second', repo: 'nope', brief: 'x' }]);
+
+test('without a command it explains itself; with a wrong one it exits 1', async (t) => {
+  const s = scene(t);
+  assert.match(await s.ok(), /codex-soma <command>[\s\S]*enqueue[\s\S]*attach/);
+  assert.match(await s.ok('--version'), /^0\.1\.0/);
+  for (const args of [['explode'], ['kill'], ['status', '--nope'], ['budget', 'a'], ['enqueue'], ['answer', 'a']]) {
+    const { code, err } = await s.cli(...args);
+    assert.equal(code, 1, args.join(' '));
+    assert.ok(err.trim().split('\n').length <= 3 && !/at .*\.mjs/.test(err), `a message, not a stack trace: ${err}`);
+  }
+});
+
+test('init makes the state root once and never overwrites the settings', async (t) => {
+  const s = scene(t);
+  fs.rmSync(s.w.home, { recursive: true });
+  assert.match(await s.ok('init'), /codex-soma\.json/);
+  assert.deepEqual(readJson(s.p.config).repos, {});
+  writeJsonAtomic(s.p.config, { max_leads: 7 });
+  await s.ok('init');
+  assert.deepEqual(readJson(s.p.config), { max_leads: 7 });
+});
+
+test('init --register adds the bus to codex and shows what changed', async (t) => {
+  const s = scene(t);
+  fs.writeFileSync(path.join(s.w.codexHome, 'config.toml'), 'model = "x"\n');
+  const out = await s.ok('init', '--register');
+  assert.match(out, /\+ \[mcp_servers\.codex_soma\]\n\+ mcp_servers\.codex_soma\.env_vars = \["TMUX","TMUX_PANE"\]/);
+  assert.ok(!out.includes('model = "x"'), 'only what changed');
+  const add = fs.readFileSync(path.join(s.w.dir, 'codex-calls'), 'utf8').split('\n').map((l) => l && JSON.parse(l)).find((a) => a[0] === 'mcp');
+  assert.deepEqual(add.slice(0, 7), ['mcp', 'add', 'codex_soma', '--env', `CODEX_SOMA_HOME=${s.w.home}`, '--env', `CODEX_SOMA_TMUX_SOCKET=${s.w.socket}`]);
+});
+
+test('tasks come from JSON or markdown, and skipped ones are named', async (t) => {
+  const s = scene(t);
+  const first = await s.cli('enqueue', '--file', s.file('tasks.json', TASKS));
+  assert.equal(first.code, 0);
+  assert.match(first.out, /queued: a\n[\s\S]*skipped: b \(unknown-repo\)/);
+  assert.equal((await s.cli('enqueue', '--file', 'tasks.json')).code, 3, 'nothing new was queued');
+  const md = s.file('backlog.md', '# Backlog\n- [ ] c-1: Add search\n  Make it fast.\n  verify: npm test\n- [x] c-2: Old\n- [ ] no id here\n');
+  const second = await s.cli('enqueue', '--markdown', md, '--repo', 'app');
+  assert.match(second.out, /queued: c-1/);
+  assert.match(second.err, /line 6/);
+  assert.equal(s.row('c-1').verify_hint, 'npm test');
+  assert.equal((await s.cli('enqueue', '--file', s.file('bad.json', '{"a":1}'))).code, 1);
+});
+
+test('status shows the fleet at a glance, and all of it as JSON', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  s.set('a', { status: 'waiting', harness: 'H2' });
+  appendEvent(s.w.home, 'a', { type: 'NEEDS_INPUT', payload: { question_id: 'q1', question: 'Which\u001b[31m colour?' } });
+  const out = await s.ok('status');
+  assert.match(out, /watchdog +not running/);
+  assert.match(out, /orchestrator +none/);
+  assert.match(out, /\na +waiting +H2 +0 % +asks: Which\[31m colour\?/);
+  assert.equal(JSON.parse(await s.ok('status', '--json')).leads[0].id, 'a');
+});
+
+test('the operator can answer, send, stop, resume, raise and pause', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  appendEvent(s.w.home, 'a', { type: 'NEEDS_INPUT', payload: { question_id: 'q1', question: '?' } });
+  await s.ok('answer', 'a', 'Blue.');
+  await s.ok('send', 'a', '--', '-x is a flag');
+  assert.deepEqual(pending(s.w.home, 'a').map((m) => [m.kind, m.text, m.from]), [['answer', 'Blue.', 'operator'], ['message', '-x is a flag', 'operator']]);
+  assert.equal((await s.cli('answer', 'a', 'Red.')).code, 3, 'already answered');
+  await s.ok('kill', 'a', 'wrong task');
+  assert.deepEqual([s.row('a').status, s.row('a').reason], ['killed', 'wrong task']);
+  await s.ok('resume', 'a', 'try again');
+  assert.deepEqual([s.row('a').status, s.row('a').resume], ['queued', true]);
+  assert.match(await s.ok('budget', 'a', '--tokens', '9000000'), /9000000/);
+  assert.equal(s.row('a').caps.tokens, 9_000_000);
+  assert.equal((await s.cli('budget', 'a', '--tokens', 'many')).code, 1);
+  await s.ok('queue', 'pause', 'lunch');
+  assert.match(await s.ok('status'), /queue +PAUSED/);
+  assert.match(await s.ok('queue', 'resume'), /open/);
+  assert.equal((await s.cli('kill', 'zzz', 'x')).code, 1);
+});
+
+test('events and digest read without marking anything as read', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  await s.ok('tell', 'Mind the gap');
+  appendEvent(s.w.home, 'a', { type: 'MILESTONE', payload: { note: 'half way' } });
+  const out = await s.ok('events');
+  assert.match(out, /TELL +fleet +Mind the gap\n.*MILESTONE +a +half way/);
+  assert.equal((await s.ok('events', '--lines', '1')).trim().split('\n').length, 1);
+  assert.match(await s.ok('digest'), /^# Fleet digest/);
+  assert.match(await s.ok('digest', '--write'), /digests\/\d{4}-\d\d-\d\d\.md/);
+  assert.ok(!fs.existsSync(s.p.cursors));
+});
+
+test('doctor finds what would strand a lead', async (t) => {
+  const s = scene(t);
+  const good = await s.cli('doctor');
+  assert.equal(good.code, 0, good.out + good.err);
+  assert.match(good.out, /ok +codex +0\.174\.0/);
+  assert.match(good.out, /ok +repo app/);
+  fs.writeFileSync(path.join(s.w.codexHome, 'AGENTS.md'), 'hello');
+  fs.mkdirSync(path.join(s.w.codexHome, 'rules'));
+  fs.writeFileSync(path.join(s.w.codexHome, 'rules/default.rules'), 'prefix_rule(pattern=["x"], decision="allow")\n');
+  assert.match((await s.cli('doctor')).out, /note +AGENTS\.md[\s\S]*note +rules/);
+  writeJsonAtomic(s.p.config, { repos: { app: { path: s.repo.dir, base_branch: 'develop' }, gone: { path: '/nonexistent' } } });
+  const bad = await s.cli('doctor');
+  assert.equal(bad.code, 2);
+  assert.match(bad.out, /FAIL +repo app +.*develop/);
+  assert.match(bad.out, /FAIL +repo gone/);
+  fs.rmSync(path.join(s.w.bin, 'codex'));
+  fs.writeFileSync(path.join(s.w.bin, 'codex'), '#!/bin/sh\necho "codex-cli 0.179.0"\n', { mode: 0o755 });
+  assert.match((await s.cli('doctor')).out, /warn +codex +0\.179\.0/);
+});
+
+test('a broken setting or state root exits 2 and names it', async (t) => {
+  const s = scene(t, { max_leads: 'many' });
+  const { code, err } = await s.cli('status');
+  assert.deepEqual([code, /max_leads/.test(err)], [2, true]);
+  const relative = await run(process.execPath, [CLI, 'status'], { env: { ...s.w.env, CODEX_SOMA_HOME: 'here' } });
+  assert.equal(relative.code, 2);
+});
+
+test('up starts one watchdog, down ends it, and the leads are left alone', needsTmux, async (t) => {
+  const s = scene(t, { tick_ms: 50 });
+  const tmux = createTmux({ socket: s.w.socket });
+  const out = await s.ok('up');
+  assert.match(out, /19\.0M tokens|19M tokens/, 'two leads of the largest class, and the orchestrator');
+  assert.match(await s.ok('up'), /already running/);
+  assert.match(await s.ok('status'), /watchdog +running/);
+  await tmux.newSession({ name: 'lead-a', cwd: s.w.dir, env: s.w.env, argv: ['sleep', '100'] });
+  assert.match(await s.ok('down'), /unwatched/);
+  assert.deepEqual((await tmux.list()).map(({ session }) => session), ['lead-a']);
+  assert.match(await s.ok('status'), /watchdog +not running/);
+});
+
+test('one tick by hand', async (t) => {
+  const s = scene(t);
+  await s.ok('watchdog', '--once');
+  assert.ok(readJson(s.p.watchdog).beat > 0);
+  assert.deepEqual(readStream(s.w.home, 'fleet'), []);
+});
+
+test('orch starts the headless orchestrator, hands it the instruction, and stops it', needsTmux, async (t) => {
+  const s = scene(t, { orch_coalesce_s: 60 });
+  assert.match(await s.ok('orch', 'Take in backlog.md'), /orchestrator is running/);
+  assert.equal(readJson(s.p.lease).kind, 'headless');
+  assert.deepEqual(readStream(s.w.home, 'fleet').map((e) => [e.type, e.payload.text]), [['TELL', 'Take in backlog.md']]);
+  assert.match(await s.ok('orch', 'And hurry'), /passed on/);
+  assert.match(await s.ok('status'), /orchestrator +headless/);
+  assert.match(await s.ok('orch', '--stop'), /stopped/);
+  assert.ok(!fs.existsSync(s.p.lease));
+  writeJsonAtomic(s.p.lease, { seq: 4, holder_id: 'someone', kind: 'session', pid: null, pid_start: null, wake: null, heartbeat_at: Date.now() });
+  const refused = await s.cli('orch', 'hello');
+  assert.equal(refused.code, 3);
+  assert.match(refused.err, /held by someone/);
+});
+
+test('peek shows a session, also after it ended', needsTmux, async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  await createTmux({ socket: s.w.socket }).newSession({ name: 'lead-a', cwd: s.w.dir, env: s.w.env, argv: ['/bin/sh', '-c', 'echo last words'] });
+  await waitFor(async () => (await s.ok('peek', 'a')).includes('last words'), { what: 'the last words' });
+  assert.match(await s.ok('peek', 'a', '--lines', '1'), /last words|Pane is dead/);
+});

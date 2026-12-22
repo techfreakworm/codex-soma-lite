@@ -389,13 +389,30 @@ test('a model that could search the web and start helpers can do neither as a le
   assert.deepEqual(switchedOn, { groups: ['collaboration', 'functions', 'mcp__codex_soma'], web: ['web__run'], shell: true }, 'else this test would see nothing');
 });
 
-test('a lead is not stopped for commands without a number, when the model has asked for all of them in one reply', needs, async (t) => {
+test('a lead is not stopped when one reply of the model runs many commands, one after the other', needs, async (t) => {
   // Codex writes down one number for each reply, and a reply can be a script that runs many commands.
   const eight = { js: 'for (let i = 0; i < 8; i += 1) await tools.exec_command({cmd: "sleep 0.3"}); text("all eight");' };
   const fleet = realFleet(t, provider, { config: { blind_after_s: 1, meter_interval_s: 0.1 }, replies: [...begin, eight, eight, commit('a'), done, say('finished')] });
   await fleet.enqueue('a');
   await fleet.up();
   await fleet.until('a', 'done', LONG);
+  assert.deepEqual(fleet.events('METER_BLIND'), []);
+});
+
+test('a lead is not stopped when it runs forty commands at once, and its runner is behind', needs, async (t) => {
+  // The runner reads the reports of codex one after the other. On a busy machine many of them wait while it reads the first, and
+  // the file of codex already tells about all. It is asleep here until all commands have ended, so that this happens every time.
+  const forty = { js: 'await Promise.all(Array.from({length: 40}, () => tools.exec_command({cmd: "true"}))); text("all forty");', delay: 1000 };
+  const fleet = realFleet(t, provider, { replies: [...begin, forty, forty, forty, { ...commit('a'), delay: 1000 }, done, say('finished')] });
+  await fleet.enqueue('a');
+  await fleet.up();
+  const asked = (n) => waitFor(() => fleet.requests().length > n, { ...LONG, what: () => `request ${n}\n${fleet.describe()}` });
+  for (const n of [0, 1, 2]) {
+    await asked(begin.length + n);
+    await fleet.whileAsleep('a', () => asked(begin.length + n + 1)); // that request brings what the forty have said
+  }
+  const { status, reason } = await fleet.until('a', ['done', 'parked'], LONG);
+  assert.deepEqual({ status, reason }, { status: 'done', reason: null });
   assert.deepEqual(fleet.events('METER_BLIND'), []);
 });
 

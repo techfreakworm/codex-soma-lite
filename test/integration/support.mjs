@@ -140,6 +140,21 @@ export function createFleet(t, { leads = {}, script = {}, config = {}, repo: rep
     /** The commits of a task, oldest first, as "subject". */
     commits: (id) => repo.git('log', '--reverse', '--format=%s', `${repo.head}..soma/${id}`).split('\n').filter(Boolean),
 
+    /**
+     * Let the runner of a lead sleep for as long as `meanwhile` takes. Then it finds everything at once, as on a busy machine.
+     * tmux wakes up whatever has been stopped in one of its panes, so the server of this test has to sleep as well.
+     */
+    async whileAsleep(id, meanwhile) {
+      const pids = [Number(tmux(world.socket, 'display-message', '-p', '#{pid}').stdout), fleet.runner(id).pid];
+      if (!pids.every((pid) => pid > 1)) throw new Error(`no server or no runner: ${pids}`);
+      for (const pid of pids) process.kill(pid, 'SIGSTOP');
+      try {
+        await meanwhile();
+      } finally {
+        for (const pid of pids.reverse()) process.kill(pid, 'SIGCONT');
+      }
+    },
+
     /** Names of the live tmux sessions, dead panes left out. */
     sessions() {
       const { stdout } = tmux(world.socket, 'list-panes', '-a', '-F', '#{session_name} #{pane_dead}');

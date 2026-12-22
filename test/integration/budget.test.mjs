@@ -198,6 +198,22 @@ for (const [what, script] of [['however many commands it runs and however long o
   });
 }
 
+test('a lead is left alone when its runner is behind and finds many reports at once', needsTmux, async (t) => {
+  const fleet = createFleet(t, { config: SOON, leads: { a: [[started, harness(), ...work(1), { hold: 'asleep' }, ...work(20), { hold: 'awake' }, change('a'), completed()]] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  const ran = (n) => waitFor(() => fleet.codex.log('shell').length === n, { timeout: 30_000, what: () => `${n} commands\n${fleet.describe()}` });
+  await ran(1);
+  await fleet.whileAsleep('a', async () => {
+    fleet.codex.release('asleep');
+    await ran(21);
+  });
+  await sleep(1500); // it reads all of them, and codex writes nothing meanwhile
+  fleet.codex.release('awake');
+  await fleet.until('a', 'done');
+  assert.equal(fleet.events('PARKED').length, 0);
+});
+
 test('the third time in a row fails the task, and a turn with numbers starts the count again', needsTmux, async (t) => {
   const good = [...work(3), ask('Go on?')];
   const fleet = createFleet(t, {

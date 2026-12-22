@@ -169,8 +169,11 @@ function play(script, { settings = {}, repoSettings = {}, task = {} } = {}) {
   const printed = [];
   const files = paths(world.home).lead(id);
   return {
-    id, repo, files, printed, onPrint() {},
-    start() { return runLead({ home: world.home, id, deps: { ...agentDeps, print: (line) => { printed.push(line); this.onPrint(line); } } }); },
+    id, repo, files, printed, onPrint() {}, slept: 0,
+    start() {
+      const print = (line) => { printed.push(line); this.onPrint(line); };
+      return runLead({ home: world.home, id, deps: { ...agentDeps, print, now: () => Date.now() + this.slept } });
+    },
     row: () => getRow(readFleet(world.home), id),
     fleetEvents: () => readStream(world.home, 'fleet').filter((e) => e.lead === id).map((e) => [e.type, e.payload]),
     call: (n) => JSON.parse(fs.readFileSync(path.join(dir, `argv${n}.json`), 'utf8')),
@@ -240,6 +243,15 @@ test('the budget stops a turn, warns before, and is only announced once', async 
   assert.deepEqual(lead.fleetEvents().map(([type, p]) => [type, p.pct ?? p.reason]), [['BUDGET', 80], ['BUDGET', 100], ['PARKED', 'budget']]);
   assert.match(pending(world.home, lead.id)[0].text, /85 % of the tokens \(850 of 1000\)/);
   assert.ok(fs.existsSync(lead.files.budgetTripped));
+});
+
+test('a night in which the machine slept is neither work nor silence', async () => {
+  const lead = play([[{ sleep: 400 }, DONE]]);
+  lead.onPrint = (line) => { if (line.startsWith('── thread')) lead.slept = 9 * 3_600_000; };
+  assert.equal(await lead.start(), 'completing');
+  const used = JSON.parse(fs.readFileSync(lead.files.usage, 'utf8'));
+  assert.ok(used.active_minutes > 0 && used.active_minutes < 5, `${used.active_minutes} minutes`);
+  assert.deepEqual(lead.fleetEvents().filter(([type]) => type === 'STALLED' || type === 'BUDGET'), []);
 });
 
 test('a stop ends the turn and the row, and is used up', async () => {

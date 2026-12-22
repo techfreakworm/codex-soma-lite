@@ -21,7 +21,7 @@ let made = 0;
 async function setup({ sign = false, files } = {}) {
   made += 1;
   const repo = createRepo(world, { name: `repo${made}`, sign, ...(files && { files }) });
-  const id = `cr-${made}`;
+  const id = `task-${made}`;
   const where = { repo: repo.dir, repoKey: `app${made}`, id, base: 'main', home: world.home };
   return { repo, id, where };
 }
@@ -91,7 +91,7 @@ test('a repository that keeps refs in a table is refused: the writable roots nam
   const made = await run('git', ['init', '--quiet', '--ref-format=reftable', '-b', 'main', dir], { env: world.env });
   if (made.code !== 0) return; // this git has no reftable
   await inTree(dir, 'commit', '--quiet', '--allow-empty', '-m', 'x');
-  await assert.rejects(prepare({ repo: dir, repoKey: 'reftable', id: 'cr-r', base: 'main', home: world.home }), { code: 'E_REF_FORMAT' });
+  await assert.rejects(prepare({ repo: dir, repoKey: 'reftable', id: 'task-r', base: 'main', home: world.home }), { code: 'E_REF_FORMAT' });
 });
 
 test("the repository's hooks don't run for our git commands", async () => {
@@ -104,13 +104,13 @@ test("the repository's hooks don't run for our git commands", async () => {
 });
 
 test('a lead may write its own ref and what a commit needs, but no file that says where git looks', () => {
-  const roots = writableRoots({ gitdir: '/m/.git/worktrees/cr-1', common: '/m/.git', branch: 'soma/cr-1' });
-  for (const name of ['worktrees/cr-1/index', 'worktrees/cr-1/index.lock', 'worktrees/cr-1/HEAD.lock', 'worktrees/cr-1/logs/HEAD', 'objects', 'refs/heads/soma/cr-1', 'refs/heads/soma/cr-1.lock', 'logs/refs/heads/soma/cr-1']) {
+  const roots = writableRoots({ gitdir: '/m/.git/worktrees/task-1', common: '/m/.git', branch: 'soma/task-1' });
+  for (const name of ['worktrees/task-1/index', 'worktrees/task-1/index.lock', 'worktrees/task-1/HEAD.lock', 'worktrees/task-1/logs/HEAD', 'objects', 'refs/heads/soma/task-1', 'refs/heads/soma/task-1.lock', 'logs/refs/heads/soma/task-1']) {
     assert.ok(roots.includes(`/m/.git/${name}`), name);
   }
   // A root covers everything below it, so neither these files nor a folder above them may be on the list.
   for (const name of ['commondir', 'gitdir', 'config.worktree', 'HEAD', 'locked', 'info/attributes', 'hooks/post-commit', 'rebase-merge/git-rebase-todo']) {
-    const file = `/m/.git/worktrees/cr-1/${name}`;
+    const file = `/m/.git/worktrees/task-1/${name}`;
     assert.ok(!roots.some((root) => file === root || file.startsWith(`${root}/`)), name);
   }
 });

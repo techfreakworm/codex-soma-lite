@@ -10,10 +10,10 @@ import {
 } from '../../lib/codex.mjs';
 
 const THREAD = '019a0000-0000-7000-8000-000000000001';
-const bus = { node: '/n/node', script: '/p/bin/codex-soma-bus.mjs', env: { CODEX_SOMA_HOME: '/r', CODEX_SOMA_ROLE: 'lead', CODEX_SOMA_LEAD_ID: 'cr-1' } };
+const bus = { node: '/n/node', script: '/p/bin/codex-soma-bus.mjs', env: { CODEX_SOMA_HOME: '/r', CODEX_SOMA_ROLE: 'lead', CODEX_SOMA_LEAD_ID: 'task-1' } };
 const PROFILE = { extends: ':workspace', filesystem: { '/g/objects': 'write' } };
 const lead = (extra = {}) => leadArgv({
-  prompt: 'Do it.', model: 'gpt-6-luna', effort: 'low', profile: PROFILE, tmp: '/r/leads/cr-1/tmp', instructions: 'Rules', bus, ...extra,
+  prompt: 'Do it.', model: 'gpt-6-luna', effort: 'low', profile: PROFILE, tmp: '/r/leads/task-1/tmp', instructions: 'Rules', bus, ...extra,
 });
 /** The value given to `-c key=…`. */
 const setting = (argv, key) => {
@@ -47,10 +47,10 @@ test('a lead starts with the launch line of the plan', () => {
     '-m', 'gpt-6-luna', '-c', 'model_reasoning_effort="low"', '-c', 'approval_policy="never"',
     '-c', 'allow_login_shell=false', '-c', 'agents.enabled=false', '-c', 'web_search="disabled"', '-c', 'skills.include_instructions=false',
     '-c', 'features.code_mode.direct_only_tool_namespaces=["mcp__codex_soma"]', '-c', 'tools.experimental_request_user_input.enabled=false',
-    '-c', 'mcp_servers.codex_soma={command="/n/node",args=["/p/bin/codex-soma-bus.mjs"],env={CODEX_SOMA_HOME="/r",CODEX_SOMA_ROLE="lead",CODEX_SOMA_LEAD_ID="cr-1"},required=true,startup_timeout_sec=20,tool_timeout_sec=120,default_tools_approval_mode="approve"}',
+    '-c', 'mcp_servers.codex_soma={command="/n/node",args=["/p/bin/codex-soma-bus.mjs"],env={CODEX_SOMA_HOME="/r",CODEX_SOMA_ROLE="lead",CODEX_SOMA_LEAD_ID="task-1"},required=true,startup_timeout_sec=20,tool_timeout_sec=120,default_tools_approval_mode="approve"}',
     '-c', 'developer_instructions="Rules"',
     '-c', 'default_permissions="soma"', '-c', 'permissions.soma={extends=":workspace",filesystem={"/g/objects"="write"}}',
-    '-c', 'shell_environment_policy.set={TMPPREFIX="/r/leads/cr-1/tmp/zsh",GIT_CONFIG_COUNT="5",GIT_CONFIG_KEY_0="gc.auto",GIT_CONFIG_VALUE_0="0",GIT_CONFIG_KEY_1="maintenance.auto",GIT_CONFIG_VALUE_1="false",GIT_CONFIG_KEY_2="core.fsmonitor",GIT_CONFIG_VALUE_2="false",GIT_CONFIG_KEY_3="commit.gpgsign",GIT_CONFIG_VALUE_3="false",GIT_CONFIG_KEY_4="tag.gpgsign",GIT_CONFIG_VALUE_4="false"}',
+    '-c', 'shell_environment_policy.set={TMPPREFIX="/r/leads/task-1/tmp/zsh",GIT_CONFIG_COUNT="5",GIT_CONFIG_KEY_0="gc.auto",GIT_CONFIG_VALUE_0="0",GIT_CONFIG_KEY_1="maintenance.auto",GIT_CONFIG_VALUE_1="false",GIT_CONFIG_KEY_2="core.fsmonitor",GIT_CONFIG_VALUE_2="false",GIT_CONFIG_KEY_3="commit.gpgsign",GIT_CONFIG_VALUE_3="false",GIT_CONFIG_KEY_4="tag.gpgsign",GIT_CONFIG_VALUE_4="false"}',
     '--', 'Do it.',
   ]);
 });
@@ -60,7 +60,7 @@ test('no command line can open the network without the proxy, a list of hosts an
   const online = lead({ profile: { ...PROFILE, network } });
   assert.match(online.join(' '), /--enable network_proxy/);
   assert.match(setting(online, 'permissions.soma'), /network=\{enabled=true,mode="limited",domains=\{"a\.org"="allow"\}\}/);
-  assert.match(setting(online, 'shell_environment_policy.set'), /npm_config_cache="\/r\/leads\/cr-1\/tmp\/npm"/, 'the usual cache is in the home, where a lead can\'t write');
+  assert.match(setting(online, 'shell_environment_policy.set'), /npm_config_cache="\/r\/leads\/task-1\/tmp\/npm"/, 'the usual cache is in the home, where a lead can\'t write');
   for (const bad of [true, {}, { enabled: true }, { ...network, domains: {} }, { ...network, mode: 'full' }, { enabled: true, mode: 'limited' }, { ...network, domains: { '*': 'allow' } }]) {
     for (const build of [lead, (extra) => orchArgv({ prompt: 'p', model: 'm', effort: 'e', instructions: 'i', bus, ...extra })]) {
       assert.throws(() => build({ profile: { ...PROFILE, network: bad } }), { code: 'E_PROFILE' }, JSON.stringify(bad));
@@ -79,7 +79,7 @@ test('a resume is the same line with the thread id, and a prompt can start with 
 });
 
 test('a thread id that is not a UUID is refused: codex would silently start an empty thread', () => {
-  for (const bad of ['', 'last', 'cr-1', `${THREAD}x`, 7]) {
+  for (const bad of ['', 'last', 'task-1', `${THREAD}x`, 7]) {
     assert.equal(isThreadId(bad), false);
     assert.throws(() => lead({ threadId: bad }), { code: 'E_THREAD_ID' });
   }

@@ -2,6 +2,7 @@
   "name": "codex-soma-lite",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Run a fleet of OpenAI Codex CLI leads from one orchestrator session.",
   "type": "module",
   "engines": {

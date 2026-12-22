@@ -22,9 +22,9 @@ test('it wakes for urgent events only, and never for its own trouble', () => {
 });
 
 test('the prompt names what happened and quotes the operator', () => {
-  const text = orchPrompt([event('TELL', null, { text: 'Use blue.\nAlways.' }), event('NEEDS_INPUT', 'cr-1'), event('HARNESS', 'cr-2')]);
+  const text = orchPrompt([event('TELL', null, { text: 'Use blue.\nAlways.' }), event('NEEDS_INPUT', 'task-1'), event('HARNESS', 'task-2')]);
   assert.match(text, /The operator says:\n\n> Use blue\.\n> Always\./);
-  assert.match(text, /- cr-1: NEEDS_INPUT\n- cr-2: HARNESS/);
+  assert.match(text, /- task-1: NEEDS_INPUT\n- task-2: HARNESS/);
   assert.match(text, /soma_inbox/);
 });
 
@@ -78,8 +78,8 @@ test('it takes a turn for each batch of news, on one thread, and holds the lease
   assert.ok(argv.some((arg) => arg.startsWith('developer_instructions="# soma orchestrator')));
   const session = argv.join(' ').match(/CODEX_SOMA_ORCH_SESSION="([^"]+)"/)[1];
   assert.deepEqual([readLease(s.w.home).holder_id, readLease(s.w.home).kind, readLease(s.w.home).pid], [session, 'headless', process.pid]);
-  appendEvent(s.w.home, 'cr-1', { type: 'NEEDS_INPUT', payload: { question_id: 'q', question: '?' } });
-  appendEvent(s.w.home, 'cr-1', { type: 'MILESTONE', payload: { note: 'n' } });
+  appendEvent(s.w.home, 'task-1', { type: 'NEEDS_INPUT', payload: { question_id: 'q', question: '?' } });
+  appendEvent(s.w.home, 'task-1', { type: 'MILESTONE', payload: { note: 'n' } });
   await waitFor(() => s.calls() === 2, { what: 'the second turn' });
   assert.deepEqual(s.call(1).argv.slice(0, 3), ['exec', 'resume', '019a0000-0000-7000-8000-000000000000']);
   assert.equal(s.call(1).argv.join(' ').match(/CODEX_SOMA_ORCH_SESSION="([^"]+)"/)[1], session);

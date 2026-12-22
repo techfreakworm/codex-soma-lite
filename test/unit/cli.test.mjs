@@ -179,8 +179,10 @@ test('a broken setting or state root exits 2 and names it', async (t) => {
 test('up starts one watchdog, down ends it, and the leads are left alone', needsTmux, async (t) => {
   const s = scene(t, { tick_ms: 50 });
   const tmux = createTmux({ socket: s.w.socket });
+  await s.ok('queue', 'pause');
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
   const out = await s.ok('up');
-  assert.match(out, /19\.0M tokens|19M tokens/, 'two leads of the largest class, and the orchestrator');
+  assert.match(out, /1 task to do, at most 2 at a time.*up to 8M tokens.*orchestrator 3M.*11M/, 'what it can cost counts tasks, not slots');
   assert.match(await s.ok('up'), /already running/);
   assert.match(await s.ok('status'), /watchdog +running/);
   await tmux.newSession({ name: 'lead-a', cwd: s.w.dir, env: s.w.env, argv: ['sleep', '100'] });

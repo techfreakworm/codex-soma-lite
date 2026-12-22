@@ -242,7 +242,8 @@ async function up(args) {
     return 0;
   }
   const largest = Math.max(...Object.values(config.budgets).map(({ tokens }) => tokens));
-  say(`At most ${config.max_leads} lead${config.max_leads === 1 ? '' : 's'} at a time. If all of them and the orchestrator used up their budgets: ${millions(config.max_leads * largest + config.orch.tokens)} tokens.`);
+  const open = readFleet(p.home).tasks.filter(({ status }) => !['done', 'failed', 'killed'].includes(status)).length;
+  say(`${open} task${open === 1 ? '' : 's'} to do, at most ${config.max_leads} at a time. Each can use up to ${millions(largest)} tokens and the orchestrator ${millions(config.orch.tokens)}, so ${millions(open * largest + config.orch.tokens)} at the very most.`);
   await tmuxOf().kill('watchdog');
   const started = Date.now();
   await startSession('watchdog', ['watchdog']);

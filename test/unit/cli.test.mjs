@@ -23,7 +23,9 @@ function scene(t, settings = {}) {
 const fs = require('node:fs'); const args = process.argv.slice(2); const config = process.env.CODEX_HOME + '/config.toml';
 fs.appendFileSync(${JSON.stringify(path.join(w.dir, 'codex-calls'))}, JSON.stringify(args) + '\\n');
 if (args[0] === '--version') console.log('codex-cli 0.174.0');
-if (args[0] === 'login') console.log('Logged in using ChatGPT');
+if (args[0] === 'login') { if (fs.existsSync(process.env.HOME + '/logged-out')) process.exit(1); console.log('Logged in using ChatGPT'); }
+if (args[0] === 'debug') console.log(JSON.stringify({ models: [['gpt-6.3-astra', 'code_mode_only', ['low', 'high']], ['gpt-6-luna', 'code_mode_only', ['low']], ['gpt-5.5', undefined, ['low']]]
+  .filter(([slug]) => !(slug === 'gpt-6.3-astra' && fs.existsSync(process.env.HOME + '/logged-out'))).map(([slug, tool_mode, levels]) => ({ slug, tool_mode, supported_reasoning_levels: levels.map((effort) => ({ effort })) })) }));
 if (args[0] === 'mcp') fs.appendFileSync(config, '[mcp_servers.codex_soma]\\n');
 if (args[0] === 'sandbox') console.log(process.env.HOME && fs.existsSync(process.env.HOME + '/leaky') ? '~/.ssh\\ntried' : 'tried');
 if (args[0] === 'app-server') require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
@@ -243,6 +245,22 @@ test('doctor finds what would strand a lead', async (t) => {
   fs.rmSync(path.join(s.w.bin, 'codex'));
   fs.writeFileSync(path.join(s.w.bin, 'codex'), '#!/bin/sh\necho "codex-cli 0.179.0"\n', { mode: 0o755 });
   assert.match((await s.cli('doctor')).out, /warn +codex +0\.179\.0/);
+});
+
+test('doctor looks up every model that is set, and says what it could not look up', async (t) => {
+  const s = scene(t);
+  const models = async (settings) => {
+    writeJsonAtomic(s.p.config, { repos: { app: { path: s.repo.dir } }, ...settings });
+    return (await s.cli('doctor')).out.split('\n').filter((line) => / model /.test(line)).map((line) => line.replace(/\s+/g, ' ').trim());
+  };
+  assert.deepEqual(await models({}), ['ok model gpt-6.3-astra at high, for leads and the orchestrator']);
+  const [lead, orch, repo] = await models({ lead: { model: 'gpt-6-luna', effort: 'high' }, orch: { model: 'gpt-7' }, repos: { app: { path: s.repo.dir, model: 'gpt-5.5', effort: 'low' } } });
+  assert.match(lead, /^warn model gpt-6-luna at high, for leads: .*only knows low/);
+  assert.match(orch, /^warn model gpt-7 at high, for the orchestrator: .*not in the list/);
+  assert.match(repo, /^warn model gpt-5\.5 at low, for leads of app: .*exec/);
+  fs.writeFileSync(path.join(s.w.userHome, 'logged-out'), '');
+  assert.match((await models({}))[0], /^warn model gpt-6\.3-astra .*could not be checked.*nobody is logged in/);
+  assert.match((await models({ lead: { model: 'gpt-6-luna', effort: 'low' }, orch: { model: 'gpt-6-luna', effort: 'low' } }))[0], /^ok model gpt-6-luna at low/, 'codex brings this one along');
 });
 
 test('a broken setting or state root exits 2 and names it', async (t) => {

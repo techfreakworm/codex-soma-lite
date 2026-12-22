@@ -186,10 +186,8 @@ async function doctor(args) {
   if (!version) add('FAIL', 'codex', 'not found on PATH');
   else if (version.startsWith(TESTED_CODEX)) add('ok', 'codex', version);
   else add('warn', 'codex', `${version}, but this was tested with ${TESTED_CODEX}x. "CODEX_SOMA_ANY_CODEX=1 npm run test:contract" shows what changed`);
-  if (version) {
-    const login = await run('codex', ['login', 'status']);
-    add(login.code === 0 ? 'ok' : 'FAIL', 'codex login', login.code === 0 ? 'logged in' : 'not logged in; run "codex login"');
-  }
+  const loggedIn = Boolean(version) && (await run('codex', ['login', 'status'])).code === 0;
+  if (version) add(loggedIn ? 'ok' : 'FAIL', 'codex login', loggedIn ? 'logged in' : 'not logged in; run "codex login"');
   for (const [name, flag] of [['git', '--version'], ['tmux', '-V']]) {
     const seen = await run(name, [flag]);
     add(seen.code === 0 ? 'ok' : 'FAIL', name, seen.code === 0 ? oneLine(seen.stdout) : 'not found on PATH');
@@ -217,6 +215,7 @@ async function doctor(args) {
   } catch (e) {
     add('FAIL', 'settings', e.message);
   }
+  if (config && version) for (const line of await checkModels(config, loggedIn)) add(...line);
   if (config && version) add(...await checkKeys(p.home, config));
   if (config && Object.keys(config.repos).length === 0) add('warn', 'repos', `none named in ${p.config}, so nothing can be queued`);
   for (const [key, repo] of Object.entries(config?.repos ?? {})) add(...await checkRepo(key, repo));
@@ -230,6 +229,32 @@ async function doctor(args) {
   const failed = found.filter(([state]) => state === 'FAIL').length;
   say(failed === 0 ? '\nReady.' : `\n${failed} problem${failed === 1 ? '' : 's'} to fix first.`);
   return failed === 0 ? 0 : 2;
+}
+
+/** Every model that is set, in codex's own list. That costs nothing. Without a login the list has only what codex brings along. */
+async function checkModels({ lead, orch, repos }, loggedIn) {
+  const users = new Map();
+  const use = ({ model, effort }, who) => { const key = `${model} at ${effort}`; users.set(key, [...(users.get(key) ?? []), who]); };
+  use(lead, 'leads');
+  use(orch, 'the orchestrator');
+  for (const [key, repo] of Object.entries(repos)) if (repo.model || repo.effort) use({ ...lead, ...(repo.model && { model: repo.model }), ...(repo.effort && { effort: repo.effort }) }, `leads of ${key}`);
+  let list = null;
+  try {
+    list = JSON.parse((await run('codex', ['debug', 'models'])).stdout).models;
+  } catch { /* said below */ }
+  return [...users].map(([key, who]) => {
+    const [model, effort] = key.split(' at ');
+    const about = `${key}, for ${who.join(' and ')}`;
+    const warning = (why) => ['warn', 'model', `${about}: ${why}`];
+    const found = list?.find(({ slug }) => slug === model);
+    if (!list) return warning('could not be checked, because "codex debug models" gave no list');
+    if (!found && !loggedIn) return warning('could not be checked, because nobody is logged in and codex does not bring this one along');
+    if (!found) return warning('it is not in the list of this account, so turns may fail');
+    const levels = (found.supported_reasoning_levels ?? []).map((level) => level.effort);
+    if (!levels.includes(effort)) return warning(`it only knows ${levels.join(', ')}, so every turn would fail`);
+    if (found.tool_mode !== 'code_mode_only') return warning('it does not work through the exec tool. The fleet was only tested with models that do');
+    return ['ok', 'model', about];
+  });
 }
 
 /** Codex doesn't say when it ignores a rule, so the lock is tried. */

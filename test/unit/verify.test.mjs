@@ -154,6 +154,26 @@ test('a check that something else ended is not a failure of the lead', async () 
   assert.match(task.gate().message, /SIGKILL/);
 });
 
+test('checks that are interrupted count for nothing', async () => {
+  const note = path.join(world.dir, 'check.pid');
+  const task = await completing({ verify_hint: `[ -e ${note} ] || { echo $$ > ${note}; sleep 60; }` });
+  await task.work('one.txt');
+  writeJsonAtomic(paths(world.home).lead(task.id).gate, { state: 'starting', round: 1, launched_at: null, tries: 2, at: 1 });
+  const stop = new AbortController();
+  const running = runGate({ home: world.home, id: task.id, signal: stop.signal });
+  const command = await waitFor(() => fs.existsSync(note) && Number(fs.readFileSync(note, 'utf8')), { what: 'the check' });
+  stop.abort();
+  await running;
+  assert.deepEqual([task.gate().state, task.gate().tries, isAlive(command)], ['stopped', 1, false], 'it was not the third try, but none');
+  const { halt } = paths(world.home);
+  writeJsonAtomic(halt, {});
+  await runGate({ home: world.home, id: task.id });
+  assert.equal(task.gate().state, 'stopped', 'one that is started into a halted fleet does nothing');
+  fs.rmSync(halt);
+  await runGate({ home: world.home, id: task.id });
+  assert.deepEqual([task.gate().state, task.gate().pass], ['done', true]);
+});
+
 test('a branch that passes is signed when the operator signs, and only then', async () => {
   const task = await completing({ verify_hint: 'test -f two.txt', sign: true });
   const commit = async (name) => { fs.writeFileSync(path.join(task.tree.dir, name), 'x\n'); await task.git('add', name); await task.git('commit', '--no-gpg-sign', '-qm', `feat: ${name}`); };

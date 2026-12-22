@@ -108,7 +108,7 @@ test('no argument list can switch the sandbox or approvals off', () => {
 });
 
 test('leads inherit a short list of variables and their own temp folder, never a secret', () => {
-  const env = leadEnv({ HOME: '/h', PATH: '/b', USER: 'u', LANG: 'C', CODEX_HOME: '/c', OPENAI_API_KEY: 'x', AWS_SECRET: 'y', TMPDIR: '/tmp/t', TMUX: 't', SHELL: '' }, { tmp: '/r/tmp' });
+  const env = leadEnv({ HOME: '/h', PATH: '/b', USER: 'u', LANG: 'C', CODEX_HOME: '/c', OPENAI_API_KEY: 'x', AWS_SECRET: 'y', SSH_AUTH_SOCK: '/a/agent', TMPDIR: '/tmp/t', TMUX: 't', SHELL: '' }, { tmp: '/r/tmp' });
   assert.deepEqual(env, { HOME: '/h', PATH: '/b', USER: 'u', LANG: 'C', CODEX_HOME: '/c', TMPDIR: '/r/tmp', TERM: 'dumb' });
   assert.throws(() => leadEnv({ HOME: '/h' }, { tmp: '/t' }), { code: 'E_ENV' }, 'without PATH nothing would start');
 });

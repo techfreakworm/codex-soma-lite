@@ -338,6 +338,44 @@ test('setup runs once, before the lead, and its failure is final', async () => {
   assert.equal(taken.row().branch, null, 'that branch is not ours');
 });
 
+/** A setup command that takes for ever, but only the first time. */
+function slowSetup() {
+  const note = path.join(world.dir, `setup-${made}.pid`);
+  return { setup: `[ -e ${note} ] || { echo $$ > ${note}; sleep 60; }`, pid: () => waitFor(() => fs.existsSync(note) && Number(fs.readFileSync(note, 'utf8')), { what: 'the setup command' }) };
+}
+
+test('a shutdown ends the setup command, and no turn starts after it', async () => {
+  const { setup, pid } = slowSetup();
+  const lead = play([[DONE]], { repoSettings: { setup } });
+  const running = lead.start();
+  const command = await pid();
+  process.listeners('SIGTERM').at(-1)(); // the one of this runner; a real signal would end the tests
+  assert.equal(await running, 'shutdown');
+  assert.deepEqual([isAlive(command), lead.calls(), lead.row().status, lead.row().setup_done, lead.fleetEvents()], [false, 0, 'running', false, []], 'an interruption is no failure');
+  assert.equal(JSON.parse(fs.readFileSync(lead.files.runner, 'utf8')).phase, 'stopped', 'so that the next watchdog does not take it for a death');
+  assert.equal(await lead.start(), 'completing');
+});
+
+test('a stop during the setup command is carried out at once', async () => {
+  const { setup, pid } = slowSetup();
+  const lead = play([[DONE]], { repoSettings: { setup } });
+  const running = lead.start();
+  const command = await pid();
+  writeJsonAtomic(lead.files.stop, { reason: 'the wrong repository' });
+  assert.equal(await running, 'killed');
+  assert.deepEqual([isAlive(command), lead.calls(), lead.row().reason], [false, 0, 'the wrong repository']);
+});
+
+test('a lead that is started into a halted fleet does nothing, and goes on later', async () => {
+  const lead = play([[DONE]]);
+  const { halt } = paths(world.home);
+  writeJsonAtomic(halt, {});
+  assert.equal(await lead.start(), 'shutdown');
+  assert.deepEqual([lead.calls(), lead.row().worktree, lead.row().status], [0, null, 'running']);
+  fs.rmSync(halt);
+  assert.equal(await lead.start(), 'completing');
+});
+
 test('a lead does not start when its codex would let it read the keys', async () => {
   const lead = play([[DONE]], { settings: { deny_read: [] } }); // the built-in list, with a codex that can't even be asked
   assert.equal(await lead.start(), 'failed');

@@ -20,7 +20,7 @@ test('a socket is always named, and never tmux\'s default one', () => {
 });
 
 test('a session gets exactly the environment it is given', async () => {
-  const { calls, tmux } = recorder({ 'list-panes': { stdout: 'lead-a\t%1\t4242\t0\t/dev/ttys001\n' } });
+  const { calls, tmux } = recorder({ 'list-panes': { stdout: 'lead-a\t%1\t4242\t0\t/dev/ttys001\t/w\n' } });
   assert.equal(await tmux.newSession({ name: 'lead-a', cwd: '/w', env: { PATH: '/b', X: 'a b' }, argv: ['/n/node', 'x.mjs', "it's"], log: "/l/o'g.log" }), 4242);
   const [first] = calls;
   assert.deepEqual(first.slice(0, 5), ['tmux', '-L', 'cslt-unit', 'new-session', '-d']);
@@ -41,9 +41,9 @@ test('no server means no sessions; an answer we cannot read means we do not know
   assert.deepEqual(await listing({ code: 1, stderr: 'error connecting to /private/tmp/tmux-502/x (No such file or directory)' }), []);
   assert.equal(await listing({ code: 1, stderr: 'lost server' }), null);
   assert.equal(await listing({ code: null, timedOut: true }), null);
-  assert.deepEqual(await listing({ stdout: 'lead-a\t%1\t10\t0\t/dev/ttys001\nlead-b\t%2\t11\t1\t\n' }), [
-    { session: 'lead-a', pane: '%1', pid: 10, dead: false, tty: '/dev/ttys001' },
-    { session: 'lead-b', pane: '%2', pid: 11, dead: true, tty: '' },
+  assert.deepEqual(await listing({ stdout: 'lead-a\t%1\t10\t0\t/dev/ttys001\t/r\nlead-b\t%2\t11\t1\t\t/r\n' }), [
+    { session: 'lead-a', pane: '%1', pid: 10, dead: false, tty: '/dev/ttys001', home: '/r' },
+    { session: 'lead-b', pane: '%2', pid: 11, dead: true, tty: '', home: '/r' },
   ]);
 });
 
@@ -66,8 +66,8 @@ test('a session on somebody else\'s server is reached by its socket path', async
 });
 
 test('services get their own settings and the operator\'s basics, nothing else', () => {
-  const env = serviceEnv({ PATH: '/b', HOME: '/h', USER: 'u', TMPDIR: '/t', CODEX_HOME: '/c', OPENAI_API_KEY: 'x', TMUX: 'y' }, { home: '/r', socket: 's' });
-  assert.deepEqual(env, { HOME: '/h', PATH: '/b', USER: 'u', CODEX_HOME: '/c', TMPDIR: '/t', TERM: 'xterm-256color', CODEX_SOMA_HOME: '/r', CODEX_SOMA_TMUX_SOCKET: 's' });
+  const env = serviceEnv({ PATH: '/b', HOME: '/h', USER: 'u', TMPDIR: '/t', CODEX_HOME: '/c', OPENAI_API_KEY: 'x', TMUX: 'y', SSH_AUTH_SOCK: '/a/agent' }, { home: '/r', socket: 's' });
+  assert.deepEqual(env, { HOME: '/h', PATH: '/b', USER: 'u', CODEX_HOME: '/c', TMPDIR: '/t', SSH_AUTH_SOCK: '/a/agent', TERM: 'xterm-256color', CODEX_SOMA_HOME: '/r', CODEX_SOMA_TMUX_SOCKET: 's' });
 });
 
 test('against a real tmux: start, find, read, kill', needsTmux, async (t) => {
@@ -85,7 +85,7 @@ test('against a real tmux: start, find, read, kill', needsTmux, async (t) => {
   assert.match(fs.readFileSync(log, 'utf8'), new RegExp(`secret=undefined x=1 2 ${own.dir}`));
   assert.match(await tmux.capture('lead-a', 50), /secret=undefined/);
   const seen = (await tmux.list()).find((pane) => pane.session === 'lead-a');
-  assert.equal(seen.pid, pid);
+  assert.deepEqual([seen.pid, seen.home], [pid, own.dir], 'where it was started tells whose it is');
   assert.equal(await tmux.paneTty(seen.pane), seen.tty);
   assert.equal(await tmux.kill('lead-a'), 'killed');
   assert.deepEqual((await tmux.list()).map((pane) => pane.session), ['lead-ab'], 'and not the one whose name starts the same');

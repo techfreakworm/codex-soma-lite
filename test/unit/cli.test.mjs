@@ -303,10 +303,27 @@ test('up starts one watchdog, down ends it, and the leads are left alone', needs
   assert.match(out, /1 task to do, at most 2 at a time.*up to 8M tokens.*orchestrator 3M.*11M/, 'what it can cost counts tasks, not slots');
   assert.match(await s.ok('up'), /already running/);
   assert.match(await s.ok('status'), /watchdog +running/);
-  await tmux.newSession({ name: 'lead-a', cwd: s.w.dir, env: s.w.env, argv: ['sleep', '100'] });
+  await tmux.newSession({ name: 'lead-a', cwd: s.w.home, env: s.w.env, argv: ['sleep', '100'] });
   assert.match(await s.ok('down'), /unwatched/);
   assert.deepEqual((await tmux.list()).map(({ session }) => session), ['lead-a']);
   assert.match(await s.ok('status'), /watchdog +not running/);
+});
+
+test('a tmux server that belongs to another fleet is left alone, and its folder is named', needsTmux, async (t) => {
+  const s = scene(t, { tick_ms: 50 });
+  const tmux = createTmux({ socket: s.w.socket });
+  const other = path.join(s.w.dir, 'other-state');
+  fs.mkdirSync(other);
+  await tmux.newSession({ name: 'watchdog', cwd: other, env: s.w.env, argv: ['sleep', '100'] });
+  for (const args of [['up'], ['down'], ['down', '--all'], ['orch', 'x'], ['orch', '--stop']]) {
+    const { code, err } = await s.cli(...args);
+    assert.equal(code, 2, `${args}: ${err}`);
+    assert.ok(err.includes(other) && err.includes('CODEX_SOMA_TMUX_SOCKET'), err);
+  }
+  assert.deepEqual((await tmux.list()).map(({ session, home, dead }) => [session, home, dead]), [['watchdog', other, false]]);
+  assert.ok(!fs.existsSync(s.p.halt) && readStream(s.w.home, 'fleet').length === 0, 'and nothing has changed here either');
+  await tmux.kill('watchdog');
+  assert.match(await s.ok('up'), /the watchdog is running/);
 });
 
 test('up wants a codex it can start, and warns about one it does not know', needsTmux, async (t) => {

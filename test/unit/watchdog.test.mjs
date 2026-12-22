@@ -288,6 +288,16 @@ test('checks that cannot be run are tried three times', async (t) => {
   assert.match(s.events().find(([type]) => type === 'GATE_FAILED')[2].reasons[0], /git broke/);
 });
 
+test('checks that were interrupted start again, as often as it takes', async (t) => {
+  const s = scene(t, ['a']);
+  s.set('a', 'completing', { worktree: '/w/a' });
+  for (let i = 1; i <= 5; i += 1) {
+    s.file('a', 'gate', { state: 'stopped', round: 1, launched_at: null, tries: 0, at: s.now });
+    await s.tick(1000);
+    assert.deepEqual([s.gates.length, s.row('a').status], [i, 'completing']);
+  }
+});
+
 test('a worker that was killed leaves its sandbox behind, which is ended before the next one starts', async (t) => {
   const s = completing(t);
   s.set('a', 'completing', { worktree: '/w/a' });

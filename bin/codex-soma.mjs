@@ -11,7 +11,7 @@ import { parseArgs } from 'node:util';
 import { BUS } from '../lib/agent.mjs';
 import { parseBacklog } from '../lib/backlog.mjs';
 import { createControls } from '../lib/bus.mjs';
-import { plain, run } from '../lib/codex.mjs';
+import { plain, run, sweep } from '../lib/codex.mjs';
 import { DEFAULTS, describeNetwork, loadConfig } from '../lib/config.mjs';
 import { composeDigest, notSigned, writeDigest } from '../lib/digest.mjs';
 import { allEvents, appendEvent, clampPayload } from '../lib/events.mjs';
@@ -113,6 +113,14 @@ function holder(home) {
   const lease = readLease(home);
   return lease && !isStale(lease, undefined, { staleMs: loadConfig(home).config.lease_stale_s * 1000 }) ? lease : null;
 }
+
+/** Two fleets on one tmux server would take each other's sessions for their own, and end them. */
+async function ownServer(home) {
+  const other = (await tmuxOf().list() ?? []).find((pane) => !pane.dead && pane.home !== home && isOurs(pane));
+  if (!other) return;
+  throw new SomaError('E_TMUX_SOCKET', `the tmux socket "${socketOf()}" is in use by the fleet in ${other.home}, so nothing was changed. This one is in ${home}, and needs a socket of its own: CODEX_SOMA_TMUX_SOCKET=another_name`);
+}
+const isOurs = ({ session }) => /^(watchdog|orch|lead-.+)$/.test(session);
 
 async function until(check, seconds) {
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await delay(50)) if (await check()) return true;
@@ -297,6 +305,7 @@ const millions = (n) => `${Math.round(n / 100_000) / 10}M`;
 async function up(args) {
   read(args, []);
   const p = ensureTree(homeOf());
+  await ownServer(p.home);
   const { config, warnings } = loadConfig(p.home);
   for (const warning of warnings) warn(`warning: ${warning}`);
   if (lives(recordOf(p.watchdog))) {
@@ -311,6 +320,7 @@ async function up(args) {
   const open = readFleet(p.home).tasks.filter(({ status }) => !FINISHED.includes(status)).length;
   say(`${open} task${open === 1 ? '' : 's'} to do, at most ${config.max_leads} at a time. Each can use up to ${millions(largest)} tokens and the orchestrator ${millions(config.orch.tokens)}, so ${millions(open * largest + config.orch.tokens)} at the very most.`);
   await tmuxOf().kill('watchdog');
+  rmSync(p.halt, { force: true });
   const started = Date.now();
   await startSession('watchdog', ['watchdog']);
   if (!await until(() => (recordOf(p.watchdog)?.beat ?? 0) >= started, 15)) {
@@ -324,8 +334,10 @@ async function down(args) {
   const { all } = read(args, [], { all: FLAG });
   const p = paths(homeOf());
   const tmux = tmuxOf();
+  await ownServer(p.home);
+  if (all) writeJsonAtomic(p.halt, { at: Date.now() });
   const was = await tmux.kill('watchdog');
-  await until(() => !lives(recordOf(p.watchdog)), 5);
+  if (!await until(() => !lives(recordOf(p.watchdog)), 5)) end(recordOf(p.watchdog).pid, 'SIGKILL');
   say(was === 'absent' ? 'the watchdog was not running' : 'the watchdog is stopped');
   const working = readFleet(p.home).tasks.map(({ id }) => ({ id, record: recordOf(p.lead(id).runner) })).filter(({ record }) => lives(record));
   if (!all) {
@@ -334,12 +346,65 @@ async function down(args) {
     return 0;
   }
   await stopOrch();
-  for (const { record } of working) if (lives(record)) try { process.kill(record.pid, 'SIGTERM'); } catch { /* it has just ended */ } // they interrupt codex and note that they were shut down
-  const { stop_grace_s } = loadConfig(p.home).config;
-  await until(() => working.every(({ record }) => !lives(record)), stop_grace_s + 10);
-  for (const { session } of await tmux.list() ?? []) if (session.startsWith('lead-')) await tmux.kill(session);
-  if (working.length > 0) say(`stopped ${working.map(({ id }) => id).join(', ')}. They continue after the next "codex-soma up"`);
+  const { stopped, left } = await stopAll(p, tmux);
+  if (stopped.length > 0) say(`stopped ${stopped.join(', ')}. They continue after the next "codex-soma up"`);
+  if (left.length > 0) throw new SomaError('E_STILL_RUNNING', `could not stop ${left.map(({ id, what, pid }) => `${id} (${what}, process ${pid})`).join(', ')}`);
   return 0;
+}
+
+const end = (pid, signal) => { try { process.kill(pid, signal); } catch { /* it has just ended */ } };
+
+/** Whatever of the fleet is at work, as {id, what, pid, start}. A runner takes care of its codex as long as it lives. */
+async function atWork(p, tmux) {
+  const found = new Map();
+  const add = (id, what, record) => { if (!found.has(record?.pid) && lives(record)) found.set(record.pid, { id, what, pid: record.pid, start: record.start }); };
+  add('the watchdog', 'itself', recordOf(p.watchdog));
+  add('the orchestrator', 'itself', recordOf(p.orch.runner));
+  for (const { id } of readFleet(p.home).tasks) {
+    const [runner, gate] = [recordOf(p.lead(id).runner), recordOf(p.lead(id).gate)];
+    add(id, 'its runner', runner);
+    if (gate?.state === 'running') add(id, 'its checks', gate);
+    if (!lives(runner)) for (const left of [runner?.codex, ...(runner?.children ?? [])]) add(id, 'a program that it has started', left);
+  }
+  for (const pane of await tmux.list() ?? []) if (!pane.dead && isOurs(pane)) add(pane.session.replace(/^lead-/, ''), 'its terminal', { pid: pane.pid, start: pidStart(pane.pid) });
+  return [...found.values()];
+}
+
+/**
+ * Stop everything, and look again until nothing is left. Runners interrupt codex and note that they were shut down; whoever
+ * has not ended in time is killed with all that is below it. A process that is just being started is on no list yet. It
+ * finds the note that the fleet is halted and ends by itself, so the last looks come a moment apart.
+ */
+async function stopAll(p, tmux) {
+  const names = new Set();
+  const told = new Set();
+  const { stop_grace_s } = loadConfig(p.home).config;
+  const patience = Date.now() + (stop_grace_s + 10) * 1000;
+  let left = [];
+  for (let quiet = 0; quiet < 4;) {
+    left = await atWork(p, tmux);
+    for (const { id, pid } of left) {
+      if (!id.startsWith('the ')) names.add(id);
+      if (!told.has(pid)) end(pid, 'SIGTERM');
+      told.add(pid);
+    }
+    quiet = left.length === 0 ? quiet + 1 : 0;
+    if (Date.now() > patience) break;
+    await delay(150);
+  }
+  if (left.length > 0) {
+    await sweep(left);
+    await until(async () => (left = await atWork(p, tmux)).length === 0, 3);
+  }
+  for (const pane of await tmux.list() ?? []) if (isOurs(pane)) await tmux.kill(pane.session);
+  // Whoever had no time to say so did not die either, and checks that were cut short do not count.
+  for (const { id, status } of readFleet(p.home).tasks) {
+    const files = p.lead(id);
+    const [runner, gate] = [recordOf(files.runner), recordOf(files.gate)];
+    if (['running', 'waiting'].includes(status) && !lives(runner)) writeJsonAtomic(files.runner, { ...runner, phase: 'stopped', beat: Date.now() });
+    if (['running', 'starting'].includes(gate?.state) && !lives(gate)) writeJsonAtomic(files.gate, { ...gate, state: 'stopped', tries: Math.max(0, gate.tries - 1) });
+  }
+  return { stopped: [...names], left };
 }
 
 function tellOrch(text) {
@@ -360,13 +425,17 @@ async function stopOrch() {
   writeFileSync(orch.stop, '');
   const gone = await until(() => !lives(recordOf(orch.runner)), loadConfig(homeOf()).config.stop_grace_s + 10);
   await tmuxOf().kill('orch');
-  if (!gone) warn('the orchestrator did not stop by itself, so it was ended');
+  if (!gone) {
+    await sweep([recordOf(orch.runner)]);
+    warn('the orchestrator did not stop by itself, so it was ended');
+  }
   return true;
 }
 
 async function orch(args) {
   const { stop, new: fresh, force, instruction } = read(args, ['instruction?'], { stop: FLAG, new: FLAG, force: FLAG });
   const p = ensureTree(homeOf());
+  await ownServer(p.home);
   if (stop) {
     say(await stopOrch() ? 'the orchestrator is stopped' : 'the orchestrator was not running');
     return 0;
@@ -384,6 +453,7 @@ async function orch(args) {
   }
   if (instruction) tellOrch(instruction);
   await tmuxOf().kill('orch');
+  rmSync(p.halt, { force: true });
   await startSession('orch', ['orch-runner', ...(fresh ? ['--new'] : []), ...(force ? ['--force'] : [])]);
   const ready = () => lives(recordOf(p.orch.runner)) && readLease(p.home)?.holder_id === recordOf(p.orch.runner).session;
   if (!await until(ready, 15)) throw new SomaError('E_BAD_STATE', `the orchestrator did not come up:\n${await tmuxOf().capture('orch', 20) ?? ''}`);
@@ -623,7 +693,9 @@ async function runner(args) {
 }
 
 async function gate(args) {
-  await runGate({ home: homeOf(), id: read(args, ['ID']).ID });
+  const stop = new AbortController();
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => stop.abort());
+  await runGate({ home: homeOf(), id: read(args, ['ID']).ID, signal: stop.signal });
   return 0;
 }
 

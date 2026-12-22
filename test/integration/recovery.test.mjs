@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isAlive, killTmux, needsTmux, sleep, waitFor } from '../helpers.mjs';
-import { ask, change, completed, createFleet, goodTurn, harness, started } from './support.mjs';
+import { ask, change, completed, createFleet, goodTurn, harness, report, started } from './support.mjs';
 
 test('`down` leaves leads working, and `up` picks up what they did', needsTmux, async (t) => {
   const fleet = createFleet(t, { config: { max_leads: 1 }, leads: { a: [[started, harness(), { hold: 'alone' }, change('a'), completed()]], b: [goodTurn('b')] } });
@@ -91,6 +91,38 @@ test('`down --all` stops the leads too, and `up` continues them on their threads
   const [first, second, ...more] = fleet.codex.invocations({ lead: 'a' });
   assert.deepEqual([second.command, second.session, more.length], ['resume', first.thread, 0]);
   assert.deepEqual(fleet.commits('a'), ['feat: add a', 'feat: add b']);
+});
+
+test('the steps of the RUNBOOK remove everything, except work that is nowhere else', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    config: { max_leads: 4 },
+    leads: {
+      finished: [goodTurn('a')],
+      works: [[started, harness(), change('b'), { sh: 'linger here' }]],
+      waits: [[started, harness(), ask('Which colour?')]],
+      unsaved: [[started, harness(), change('c'), { write: { 'hours-of-work.txt': 'only here\n' } }, report('ERROR', { message: 'I am stuck' })]],
+    },
+  });
+  await fleet.enqueue('finished', 'works', 'waits', 'unsaved');
+  await fleet.up();
+  await fleet.lingering('here');
+  await Promise.all([fleet.until('finished', 'done'), fleet.until('waits', 'waiting'), fleet.until('unsaved', 'failed')]);
+  await fleet.cli(['queue', 'pause']);
+  await fleet.enqueue('queued');
+
+  await fleet.cli(['down', '--all'], { timeout: 60_000 });
+  for (const id of ['works', 'waits', 'queued']) await fleet.cli(['kill', id]);
+  for (const id of ['finished', 'works', 'waits']) await fleet.cli(['clean', id]); // the queued one has never started, so there is nothing of it
+  const file = `${fleet.worktree('unsaved')}/hours-of-work.txt`;
+  const refused = await fleet.cli(['clean', 'unsaved'], { expect: 3 });
+  assert.match(refused.stderr, /hours-of-work\.txt/, 'it names what would be lost');
+  assert.ok(fs.existsSync(file));
+  await fleet.cli(['clean', 'unsaved', '--force']);
+
+  assert.ok(!fs.existsSync(file));
+  assert.equal(fleet.repo.git('worktree', 'list').split('\n').length, 1, 'only the checkout of the operator is left');
+  assert.deepEqual([fleet.processes(/./), fleet.sessions()], [[], []]);
+  assert.deepEqual(['finished', 'works', 'unsaved'].map((id) => fleet.commits(id).length), [1, 1, 1], 'the branches stay');
 });
 
 test('after the whole machine went down, `up` restores every lead to where it was', needsTmux, async (t) => {

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { world } from '../helpers.mjs';
 import { SomaError, ensureTree, isValidId, paths, resolveHome } from '../../lib/paths.mjs';
 
 const code = (expected) => (e) => e instanceof SomaError && e.code === expected;
@@ -84,10 +85,8 @@ test('streams are lead ids or "fleet"; repo keys, log names and dates cannot esc
   assert.throws(() => p.digest('../../x'), code('E_BAD_ID'));
 });
 
-test('ensureTree creates the folders, private to the operator, and can run again', (t) => {
-  const base = mkdtempSync(join(tmpdir(), 'csl-paths-'));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
-  const home = join(base, 'root');
+test('ensureTree creates the folders, private to the operator, and can run again', () => {
+  const home = join(world.tmp, 'root');
   ensureTree(home);
   ensureTree(home);
   for (const dir of ['state', 'events', 'leads', 'worktrees', 'logs', 'digests']) assert.ok(statSync(join(home, dir)).isDirectory(), dir);

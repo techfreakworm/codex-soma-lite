@@ -1,7 +1,7 @@
 {
   "max_leads": 2,
   "lead": { "model": "gpt-6.3-astra", "effort": "high" },
-  "deny_read": ["~/Documents"],
+  "deny_read": ["~/private"],
   "repos": {
     "app": {
       "path": "/Users/me/app",

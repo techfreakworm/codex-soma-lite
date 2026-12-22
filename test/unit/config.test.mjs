@@ -101,6 +101,22 @@ test('nobody can switch the deny list off while a lead can reach the web', () =>
   }
 });
 
+test('a folder that leads have to read cannot be denied', () => {
+  const at = (path, more) => ({ repos: { app: { path } }, ...more });
+  refuses(at('/abs/app', { deny_read: ['/abs'] }), 'repos.app.path is inside "/abs"');
+  refuses(at('/abs/app', { deny_read: ['/abs/app/'] }), 'repos.app.path is inside "/abs/app/"');
+  refuses(at('/abs/..odd/app', { deny_read: ['/abs'] }), 'repos.app.path is inside "/abs"');
+  refuses(at(`${process.env.HOME}/work/app`, { deny_read: ['~/work'] }), 'repos.app.path is inside "~/work"');
+  refuses(at(`${process.env.HOME}/.config/editor`), 'repos.app.path is inside "~/.config"');
+  load(at(`${process.env.HOME}/.config/editor`, { deny_read: false }));
+  load(at('/abs/app', { deny_read: ['/abs/app/secrets', '/abs/ap', '/abs/app-old', '/abs/**/*.pem'] }));
+  const home = homeWith();
+  writeFileSync(paths(home).config, JSON.stringify({ deny_read: [join(home, '..')] }));
+  assert.throws(() => loadConfig(home), { code: 'E_CONFIG_INVALID' }, 'the state root holds the worktrees');
+  writeFileSync(paths(home).config, JSON.stringify({ deny_read: [world.tmp] }));
+  assert.throws(() => loadConfig(home), (e) => e.message.includes(`the state root is inside "${world.tmp}"`));
+});
+
 test('the network is described for the prompt of a lead', () => {
   assert.equal(describeNetwork({ internet: false, hosts: ['example.com'] }), 'off');
   assert.equal(describeNetwork({ internet: true, hosts: [] }), 'on');

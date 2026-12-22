@@ -42,7 +42,7 @@ test('an unanswered question ends the turn, and the answer resumes the same thre
   const [first, second, ...more] = fleet.codex.invocations({ lead: 'a' });
   assert.deepEqual(more, []);
   assert.deepEqual([second.command, second.session], ['resume', first.thread]);
-  assert.match(second.prompt, new RegExp(`ANSWER to (question )?${reply.question_id}: teal`));
+  assert.match(second.prompt, new RegExp(`ANSWER to question ${reply.question_id}: teal`));
   assert.equal(fleet.row('a').question, null);
   assert.equal(fleet.events('NEEDS_INPUT').length, 1);
 });
@@ -59,7 +59,7 @@ test('an answer that comes late, while the turn is still going, resumes the lead
   const [{ reply }] = fleet.codex.toolCalls('a', 'soma_ask');
   assert.equal(reply.status, 'NO_ANSWER_YET');
   const [, second] = fleet.codex.invocations({ lead: 'a' });
-  assert.match(second.prompt, new RegExp(`ANSWER to (question )?${reply.question_id}: teal`));
+  assert.match(second.prompt, new RegExp(`ANSWER to question ${reply.question_id}: teal`));
 });
 
 test('a lead that waits too long gives up its slot, and gets one back with the answer', needsTmux, async (t) => {
@@ -105,7 +105,7 @@ test('a second question replaces the first, and only the open one can be answere
   assert.equal(right.ok, true);
   assert.equal(typeof right.message_id, 'string');
   await fleet.until('a', 'done');
-  assert.match(fleet.codex.invocations({ lead: 'a' })[1].prompt, new RegExp(`ANSWER to (question )?${second}: to the new one`));
+  assert.match(fleet.codex.invocations({ lead: 'a' })[1].prompt, new RegExp(`ANSWER to question ${second}: to the new one`));
 
   const late = await orch.call('soma_answer', { lead: 'a', answer: 'too late' });
   assert.equal(late.ok, false, 'no question is open any more');

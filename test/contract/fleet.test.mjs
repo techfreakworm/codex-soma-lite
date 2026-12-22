@@ -41,7 +41,7 @@ test('K1, K10: a lead starts, asks, is resumed, commits signed work and passes t
   const instructions = fs.readFileSync(fleet.file('leads/a/instructions.md'), 'utf8');
   for (const [i, body] of requests.entries()) assert.equal(copies(body, instructions), 1, `request ${i} has the contract once, byte for byte`);
   assert.equal(copies(requests[0], '> - starts with a dash\n> and has "quotes" and a \\ backslash'), 1);
-  assert.match(JSON.stringify(requests.at(-1)), /ANSWER to (question )?\S+: -call it a/);
+  assert.match(JSON.stringify(requests.at(-1)), /ANSWER to question \S+: -call it a/);
 
   assert.match(fleet.outputs().at(-2), /feat: add a G/, 'committed and signed inside the sandbox');
   assert.deepEqual(fleet.commits('a'), ['feat: add a']);

@@ -18,8 +18,8 @@ test('kill ends the lead and everything it runs, and resume continues the same t
   assert.ok(pids.length >= 3, 'codex, its bus and its command are running');
 
   await fleet.cli(['kill', 'a', 'wrong task']);
-  await fleet.until('a', 'killed');
-  assert.deepEqual(pids.filter(isAlive), [], 'the row says killed only once everything the lead ran is gone');
+  assert.deepEqual([fleet.row('a').status, fleet.row('a').reason], ['killed', 'wrong task'], '`kill` returns when the lead has stopped');
+  assert.deepEqual(pids.filter(isAlive), [], 'and with it everything it ran');
   await fleet.ended(/codex-soma\.mjs runner/);
   assert.partialDeepStrictEqual(fleet.events('KILLED', 'a')[0].payload, { reason: 'wrong task' });
   await fleet.until('b', 'done'); // the slot is free again
@@ -46,7 +46,7 @@ test('a queued, a waiting and a parked lead can be killed as well', needsTmux, a
   await fleet.until('waiting', 'waiting');
   for (const id of ['queued', 'waiting', 'parked']) {
     await fleet.cli(['kill', id, 'not needed']);
-    await fleet.until(id, 'killed');
+    assert.equal(fleet.row(id).status, 'killed', id);
   }
   await fleet.ended(/codex-soma\.mjs runner/);
   assert.equal(fleet.codex.invocations({ lead: 'queued' }).length, 0);

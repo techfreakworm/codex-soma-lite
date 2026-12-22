@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BUS, PACKAGE_ROOT, needsTmux, waitFor } from '../helpers.mjs';
+import { BUS, PACKAGE_ROOT, needsTmux, sleep, waitFor } from '../helpers.mjs';
 import { ask, change, completed, createFleet, goodTurn, harness, readNdjson, report, started } from './support.mjs';
 
 test('a task goes from the queue to a checked branch', needsTmux, async (t) => {
@@ -80,6 +80,12 @@ test('a task goes from the queue to a checked branch', needsTmux, async (t) => {
     await waitFor(() => !fleet.sessions().includes('lead-add-a'), { what: 'the lead session to end' });
     assert.deepEqual(fleet.sessions(), ['watchdog']);
     assert.deepEqual(fleet.processes(/ (exec|sandbox) |codex-soma-bus|codex-soma\.mjs (runner|gate)/), []);
+  });
+
+  await t.test('an idle watchdog has nothing more to say', async () => {
+    const before = fleet.events().length;
+    await sleep(1000); // ten ticks
+    assert.equal(fleet.events().length, before);
   });
 });
 
@@ -165,7 +171,7 @@ test('codex is started exactly as docs/plan.md §4.1 and §4.5 say', needsTmux, 
   await t.test('the brief arrives byte for byte, quoted as data, and the resume carries the answer', () => {
     assert.ok(start.prompt.includes(brief.replaceAll(/^/gm, '> ')), start.prompt);
     const [{ payload }] = fleet.events('NEEDS_INPUT');
-    assert.match(resume.prompt, new RegExp(`ANSWER to (question )?${payload.question_id}: call it a`));
+    assert.match(resume.prompt, new RegExp(`ANSWER to question ${payload.question_id}: call it a`));
   });
 
   await t.test('verify runs in the sandbox profile of the plan', () => {

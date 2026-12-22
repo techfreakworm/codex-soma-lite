@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { needsTmux } from '../helpers.mjs';
-import { change, completed, createFleet, harness, started } from './support.mjs';
+import { needsTmux, waitFor } from '../helpers.mjs';
+import { change, completed, createFleet, goodTurn, harness, started } from './support.mjs';
 
 const TRAILER = 'Co-Authored-By: Somebody <somebody@example.invalid>';
 
@@ -76,6 +76,37 @@ test('a verify command that hangs is a failure, and nothing of it survives', nee
   await fleet.until('a', 'done');
   assert.deepEqual(fleet.events('VERIFY').map((event) => event.payload.status), ['timeout', 'pass']);
   await fleet.ended(/linger| sandbox /);
+});
+
+test('a check that somebody else kills is run again, and does not cost the lead its fix round', needsTmux, async (t) => {
+  const fleet = createFleet(t, { leads: { a: [goodTurn('a')] } });
+  const flag = `${fleet.world.dir}/second-time`;
+  await fleet.enqueue({ id: 'a', verify_hint: `test -f ${flag} || linger here` });
+  await fleet.up();
+  await fleet.lingering('here');
+  fs.writeFileSync(flag, '');
+  const [sandbox] = fleet.processes(/\/codex sandbox /);
+  process.kill(sandbox.pid, 'SIGKILL');
+  await fleet.until('a', 'done', { timeout: 60_000 });
+  assert.equal(fleet.events('GATE_FAILED').length, 0);
+  await fleet.ended(/linger/);
+});
+
+test('an old verdict says nothing about newer commits', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    leads: { a: [goodTurn('a'), [change('bad'), completed()], [{ sh: 'git rm -q bad.txt && git commit -q -m "fix: remove bad"' }, completed()]] },
+  });
+  await fleet.enqueue({ id: 'a', verify_hint: 'sleep 1; test ! -f bad.txt' });
+  await fleet.up();
+  await waitFor(() => fleet.codex.invocations({ command: 'sandbox' }).length === 1, { timeout: 30_000, what: () => `the check to start\n${fleet.describe()}` });
+  await fleet.cli(['down']); // nobody acts on the verdict
+  await waitFor(() => JSON.parse(fs.readFileSync(fleet.file('leads/a/gate.json'), 'utf8')).pass === true, { what: 'the check to pass' });
+  await fleet.cli(['kill', 'a', 'one more thing']);
+  await fleet.cli(['resume', 'a', 'add the other file too']);
+  await fleet.up();
+  await fleet.until('a', 'done', { timeout: 60_000 });
+  assert.deepEqual(fleet.events('VERIFY').map((event) => event.payload.status), ['fail', 'pass']);
+  assert.equal(fleet.events('GATE_FAILED')[0].payload.round, 1, 'the rounds start again after a resume');
 });
 
 test('files that the verify command makes are not held against the lead', needsTmux, async (t) => {

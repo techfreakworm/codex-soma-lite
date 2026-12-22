@@ -49,6 +49,18 @@ test('a setup command that fails, hangs or changes tracked files fails the task 
   }
 });
 
+test('a setup that failed can be tried again, on a clean tree', needsTmux, async (t) => {
+  const fleet = createFleet(t, { setup: 'echo half > half-done.txt; test -f "$HOME/fixed" && rm half-done.txt', leads: { a: [goodTurn('a')] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  assert.equal((await failedSetup(fleet)).reason, 'exit');
+  fs.writeFileSync(`${fleet.world.userHome}/fixed`, '');
+  await fleet.cli(['resume', 'a', 'the registry is back']);
+  await fleet.until('a', 'done');
+  assert.equal(fleet.codex.invocations({ lead: 'a' })[0].command, 'exec', 'there was no thread to resume');
+  assert.deepEqual(fleet.commits('a'), ['feat: add a']);
+});
+
 test('a branch that exists already, or a base that does not, fails the task and touches nothing', needsTmux, async (t) => {
   const fleet = createFleet(t, { leads: { a: [goodTurn('a')], b: [goodTurn('b')] } });
   fleet.repo.git('branch', 'soma/a');

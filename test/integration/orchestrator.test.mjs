@@ -135,6 +135,24 @@ test('its lease keeps others out until somebody takes it by force, and then it s
   assert.equal(turnsOf(fleet).length, 1, 'it took no further turn');
   assert.equal(lease(fleet).holder_id, 'thread-of-the-operator');
   await fleet.cli(['orch', 'hello?'], { expect: 3 });
+  await fleet.cli(['orch', 'I insist', '--force']);
+  await turns(fleet, 2);
+  assert.equal(lease(fleet).kind, 'headless');
+  assert.equal(fleet.events('DEMOTED').length, 2);
+  assert.equal((await session.call('soma_inbox')).error.code, 'NOT_HOLDER');
+});
+
+test('it keeps its thread across restarts, unless told to start a new one', needsTmux, async (t) => {
+  const fleet = createFleet(t, { leads: { orch: [{ repeat: [inbox] }] } });
+  for (const [n, args] of [[1, ['one']], [2, ['two']], [3, ['three', '--new']]]) {
+    await fleet.cli(['orch', ...args]);
+    await turns(fleet, n);
+    await fleet.cli(['orch', '--stop']);
+  }
+  const [one, two, three] = turnsOf(fleet);
+  assert.deepEqual([two.command, two.session], ['resume', one.thread]);
+  assert.equal(three.command, 'exec');
+  assert.notEqual(three.thread, one.thread);
 });
 
 test('`orch --stop` ends it and frees the lease; so does its death', needsTmux, async (t) => {

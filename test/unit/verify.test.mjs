@@ -1,0 +1,140 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRepo, isAlive, waitFor, world } from '../helpers.mjs';
+import { run } from '../../lib/codex.mjs';
+import { DEFAULTS, loadConfig } from '../../lib/config.mjs';
+import { enqueue, getRow, readFleet, updateFleet } from '../../lib/fleet.mjs';
+import { readJson, writeJsonAtomic } from '../../lib/fsutil.mjs';
+import { paths } from '../../lib/paths.mjs';
+import { judgeGate, resolveVerify, runGate, runVerify } from '../../lib/verify.mjs';
+import { prepare } from '../../lib/worktree.mjs';
+
+// A stand-in for `codex sandbox … -- command`: it records its arguments and runs the command, without any sandbox.
+fs.writeFileSync(path.join(world.bin, 'codex'), `#!${process.execPath}
+const { appendFileSync } = require('node:fs'); const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2); const at = args.indexOf('--');
+appendFileSync(${JSON.stringify(path.join(world.dir, 'codex-calls'))}, JSON.stringify({ args: args.slice(0, at), tmp: process.env.TMPDIR, secret: process.env.SECRET ?? null }) + '\\n');
+process.exit(spawnSync(args[at + 1], args.slice(at + 2), { stdio: 'inherit' }).status ?? 1);
+`, { mode: 0o755 });
+const lastCall = () => JSON.parse(fs.readFileSync(path.join(world.dir, 'codex-calls'), 'utf8').trim().split('\n').at(-1));
+
+test("the task's own command comes first, then the one the lead proposed", () => {
+  assert.deepEqual(resolveVerify({ verify_hint: 'npm test', verify_command: 'true' }), { command: 'npm test', source: 'task' });
+  assert.deepEqual(resolveVerify({ verify_hint: null, verify_command: 'make check' }), { command: 'make check', source: 'lead' });
+  assert.deepEqual(resolveVerify({ verify_hint: null, verify_command: null }), { command: null, source: 'none' });
+});
+
+test('verify runs in the sandbox profile without /tmp, and reports how the command ended', async () => {
+  process.env.SECRET = 'x';
+  const at = { dir: world.dir, tmp: path.join(world.dir, 'lead-tmp'), timeoutMs: 10_000 };
+  const good = await runVerify({ ...at, command: 'echo "it\'s fine"; echo warned >&2' });
+  assert.deepEqual({ ...good, secs: 0 }, { status: 'pass', exit_code: 0, secs: 0, tail: "it's fine\nwarned" });
+  const call = lastCall();
+  delete process.env.SECRET;
+  assert.deepEqual(call.args, ['sandbox', '-P', 'somaverify', '-c', 'permissions.somaverify={extends=":workspace",filesystem={":slash_tmp"="read"}}', '-C', world.dir]);
+  assert.equal(call.tmp, at.tmp);
+  assert.equal(call.secret, null);
+  const bad = await runVerify({ ...at, command: 'seq 1 5000; exit 7' });
+  assert.equal(bad.status, 'fail');
+  assert.equal(bad.exit_code, 7);
+  assert.ok(bad.tail.endsWith('4999\n5000') && bad.tail.length <= 1500, 'the end of the output is what matters');
+  assert.deepEqual(await runVerify({ ...at, command: null }), { status: 'none', exit_code: null, secs: 0, tail: '' });
+});
+
+test('a verify command that hangs is ended with everything it started', async () => {
+  const note = path.join(world.dir, 'verify.pid');
+  const slow = await runVerify({ dir: world.dir, tmp: world.tmp, timeoutMs: 1000, command: `sleep 300 & echo $! > ${note}; wait` });
+  assert.equal(slow.status, 'timeout');
+  await waitFor(() => !isAlive(Number(fs.readFileSync(note, 'utf8'))), { timeout: 3000, what: 'the hung command to die' });
+});
+
+// --------------------------------------------------------------------------------------------------------------- judge
+
+const FINE = { head: 'h', ahead: 1, dirty: [], signed: true, trailers: [], on_branch: true };
+const PASS = { status: 'pass', source: 'task', command: 'npm test', exit_code: 0, tail: '' };
+const judge = (facts = {}, verify = {}, more = {}) => judgeGate({ branch: 'soma/a', facts: { ...FINE, ...facts }, verify: { ...PASS, ...verify }, config: DEFAULTS, ...more });
+
+test('a finished branch passes, also when there was no command to run', () => {
+  assert.deepEqual(judge(), { pass: true, reasons: [] });
+  assert.equal(judge({}, { status: 'none', source: 'none', command: null }).pass, true);
+});
+
+test('every check fails on its own, and the reasons say what to do', () => {
+  assert.match(judge({ ahead: 0 }).reasons.join(), /no commit on soma\/a/);
+  assert.match(judge({ ahead: 0, on_branch: false }).reasons.join(), /not on soma\/a/);
+  assert.match(judge({ dirty: ['a.txt', 'b c'] }).reasons.join(), /a\.txt[\s\S]*b c/);
+  assert.match(judge({ trailers: ['abc: Co-authored-by: X'] }).reasons.join(), /abc: Co-authored-by: X/);
+  assert.match(judge({}, { status: 'fail', exit_code: 2, tail: '1 failing' }).reasons.join(), /npm test[\s\S]*exit code 2[\s\S]*1 failing/);
+  assert.match(judge({}, { status: 'timeout', exit_code: null }).reasons.join(), /npm test[\s\S]*900 s/);
+  assert.equal(judge({ ahead: 0, dirty: ['x'], trailers: ['t'] }, { status: 'fail' }).reasons.length, 4, 'all at once: there is one fix round');
+});
+
+test('trailers are allowed when the operator says so, and files our own verify left do not count', () => {
+  assert.equal(judge({ trailers: ['x'] }, {}, { config: { ...DEFAULTS, forbid_trailers: false } }).pass, true);
+  assert.equal(judge({ dirty: ['report.xml'] }, {}, { ignore: ['report.xml'] }).pass, true);
+  assert.equal(judge({ dirty: ['report.xml', 'mine'] }, {}, { ignore: ['report.xml'] }).pass, false);
+  assert.match(judge({ dirty: Array.from({ length: 40 }, (_, i) => `f${i}`) }).reasons.join(), /and 20 more/);
+});
+
+// -------------------------------------------------------------------------------------------------------------- worker
+
+let made = 0;
+/** A task in `completing` with a prepared worktree. */
+async function completing({ verify_hint = null } = {}) {
+  made += 1;
+  const id = `gate-${made}`;
+  const repo = createRepo(world, { name: `gate-repo${made}` });
+  const settings = readJson(paths(world.home).config, { missing: { repos: {} } });
+  settings.repos[`app${made}`] = { path: repo.dir };
+  writeJsonAtomic(paths(world.home).config, settings);
+  const tree = await prepare({ repo: repo.dir, repoKey: `app${made}`, id, base: 'main', home: world.home });
+  updateFleet(world.home, (fleet) => {
+    enqueue(fleet, [{ id, title: 't', repo: `app${made}`, brief: 'b', verify_hint }], loadConfig(world.home).config, 1);
+    Object.assign(getRow(fleet, id), { status: 'completing', worktree: tree.dir, branch: tree.branch, base_sha: tree.base_sha });
+  });
+  const git = (...args) => run('git', ['-C', tree.dir, ...args]);
+  const gate = () => readJson(paths(world.home).lead(id).gate);
+  return { id, tree, git, gate, work: async (name) => { fs.writeFileSync(path.join(tree.dir, name), 'x\n'); await git('add', name); await git('commit', '-qm', `feat: ${name}`); } };
+}
+
+test('the worker writes its verdict and leaves the row alone', async () => {
+  const task = await completing({ verify_hint: 'test -f one.txt' });
+  await task.work('one.txt');
+  await runGate({ home: world.home, id: task.id });
+  const verdict = task.gate();
+  assert.equal(verdict.state, 'done');
+  assert.equal(verdict.round, 1);
+  assert.equal(verdict.pass, true);
+  assert.deepEqual([verdict.verify.status, verdict.verify.source], ['pass', 'task']);
+  assert.equal(verdict.facts.ahead, 1);
+  assert.equal(getRow(readFleet(world.home), task.id).status, 'completing');
+});
+
+test('files a verify run leaves behind do not fail the round after it', async () => {
+  const task = await completing({ verify_hint: 'echo x > report.xml; test -f fixed.txt' });
+  await task.work('one.txt');
+  await runGate({ home: world.home, id: task.id });
+  assert.equal(task.gate().reasons.length, 1, 'only the command failed');
+  updateFleet(world.home, (fleet) => { getRow(fleet, task.id).gate_rounds = 1; });
+  await task.work('fixed.txt');
+  await runGate({ home: world.home, id: task.id });
+  assert.deepEqual(task.gate().reasons, []);
+  assert.equal(task.gate().round, 2);
+});
+
+test('a gate that cannot run says why instead of vanishing', async () => {
+  const task = await completing();
+  fs.rmSync(task.tree.dir, { recursive: true });
+  await runGate({ home: world.home, id: task.id });
+  assert.equal(task.gate().state, 'error');
+  assert.match(task.gate().message, /git/);
+});
+
+test('a row that is no longer completing has nothing to check', async () => {
+  const task = await completing();
+  updateFleet(world.home, (fleet) => { getRow(fleet, task.id).status = 'killed'; });
+  assert.equal(await runGate({ home: world.home, id: task.id }), null);
+  assert.equal(fs.existsSync(paths(world.home).lead(task.id).gate), false);
+});

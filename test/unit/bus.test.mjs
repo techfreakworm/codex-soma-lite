@@ -703,15 +703,15 @@ test('soma_kill ends a row without a runner at once, and asks a runner to stop i
   writeJsonAtomic(paths(home).lead('reused').runner, { pid: process.pid, start: 5, codex: null, children: [] });
   writeJsonAtomic(paths(home).lead('unclear').runner, { pid: 999_998, start: 5, codex: null, children: [] });
   updateFleet(home, (f) => { getRow(f, 'fresh').launched_at = T - 1000; });
-  for (const id of ['q', 'p', 'dead', 'reused']) assert.equal((await tool('soma_kill', { lead: id, reason: 'not needed' })).status, 'killed', id);
-  assert.equal(existsSync(paths(home).lead('dead').stop), false, 'a leftover STOP would end the next run');
-  for (const id of ['live', 'unclear', 'fresh']) {
+  for (const id of ['q', 'p']) assert.equal((await tool('soma_kill', { lead: id, reason: 'not needed' })).status, 'killed', id);
+  // The runner of two of them is dead. Nobody knows whether it has left something running, so somebody has to look first.
+  for (const id of ['live', 'unclear', 'fresh', 'dead', 'reused']) {
     assert.equal((await tool('soma_kill', { lead: id, reason: 'wrong approach' })).status, 'stopping', id);
     assert.equal(getRow(readFleet(home), id).status, 'running', 'its runner moves it once codex is gone');
     assert.deepEqual(readJson(paths(home).lead(id).stop), { by: 'orchestrator', reason: 'wrong approach', at: T });
   }
   assert.deepEqual(readStream(home, 'fleet').filter((e) => e.type === 'KILLED').map((e) => [e.lead, e.payload.reason]), [
-    ...['q', 'p', 'dead', 'reused'].map((id) => [id, 'not needed']), ...['live', 'unclear', 'fresh'].map((id) => [id, 'wrong approach']),
+    ...['q', 'p'].map((id) => [id, 'not needed']), ...['live', 'unclear', 'fresh', 'dead', 'reused'].map((id) => [id, 'wrong approach']),
   ]);
   await no('BAD_STATE', 'soma_kill', { lead: 'over', reason: 'x' });
 });

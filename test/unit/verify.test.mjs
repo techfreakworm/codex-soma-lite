@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRepo, isAlive, waitFor, world } from '../helpers.mjs';
+import { CLI, createRepo, isAlive, sleep, waitFor, world } from '../helpers.mjs';
 import { run } from '../../lib/codex.mjs';
 import { recordSetup } from '../../lib/aside.mjs';
 import { DEFAULTS, loadConfig } from '../../lib/config.mjs';
@@ -231,6 +231,33 @@ test('the check puts the git folder back before anything looks at it', async () 
   await runGate({ home: world.home, id: task.id });
   assert.equal(task.gate().state, 'done', task.gate().message);
   assert.equal(fs.readFileSync(path.join(task.tree.gitdir, 'commondir'), 'utf8'), '../..\n');
+});
+
+test('a check that is cut short takes along the server that it had started', async () => {
+  const note = path.join(world.dir, 'server.pid');
+  const server = `${process.execPath} -e 'const c = require("child_process").spawn("sleep", ["60"], { detached: true, stdio: "ignore" }); require("fs").writeFileSync("${note}", String(c.pid)); c.unref()'`;
+  const task = await completing({ verify_hint: `${server}; sleep 60` });
+  await task.work('one.txt');
+  const stop = new AbortController();
+  const running = runGate({ home: world.home, id: task.id, signal: stop.signal });
+  const pid = await waitFor(() => fs.existsSync(note) && Number(fs.readFileSync(note, 'utf8')), { what: 'the server' });
+  await sleep(300); // its parent has to be gone
+  stop.abort();
+  await running;
+  assert.equal(task.gate().state, 'stopped');
+  await waitFor(() => !isAlive(pid), { timeout: 2000, what: 'the server to be ended' });
+});
+
+test('one task has one check at a time: a second worker leaves everything to the first', async () => {
+  const twice = path.join(world.dir, 'twice');
+  const task = await completing({ verify_hint: `echo x >> ${twice}; sleep 1` });
+  await task.work('one.txt');
+  const first = runGate({ home: world.home, id: task.id });
+  await waitFor(() => fs.existsSync(twice), { what: 'the first check' });
+  const worker = await run(process.execPath, [CLI, 'gate', task.id], { env: { ...world.env, CODEX_SOMA_HOME: world.home } });
+  assert.deepEqual([worker.code, task.gate().state, task.gate().pid], [0, 'running', process.pid], worker.stderr);
+  await first;
+  assert.deepEqual([task.gate().pass, fs.readFileSync(twice, 'utf8')], [true, 'x\n']);
 });
 
 test('without its repository in the settings nobody knows the limits of a lead, so nothing is run', async () => {

@@ -8,15 +8,15 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { BUS } from '../lib/agent.mjs';
+import { BUS, stopReason } from '../lib/agent.mjs';
 import { putBack } from '../lib/aside.mjs';
 import { parseBacklog } from '../lib/backlog.mjs';
 import { createControls } from '../lib/bus.mjs';
-import { plain, run, sweep } from '../lib/codex.mjs';
+import { endLeftovers, plain, run, sweep } from '../lib/codex.mjs';
 import { DEFAULTS, describeNetwork, loadConfig } from '../lib/config.mjs';
 import { composeDigest, notSigned, waiting, writeDigest } from '../lib/digest.mjs';
 import { allEvents, appendEvent, clampPayload } from '../lib/events.mjs';
-import { getRow, readFleet, updateFleet, waitsFor } from '../lib/fleet.mjs';
+import { getRow, readFleet, transition, updateFleet, waitsFor } from '../lib/fleet.mjs';
 import { isAlive, pidStart, readJson, sameStart, withLock, writeJsonAtomic } from '../lib/fsutil.mjs';
 import { mostTokens } from '../lib/harness.mjs';
 import { isStale, readLease, release } from '../lib/lease.mjs';
@@ -669,11 +669,32 @@ async function kill(args) {
   if (now === 'stopping') {
     const home = homeOf();
     const isOver = () => FINISHED.includes(now = getRow(readFleet(home), lead).status);
-    if (!await until(isOver, loadConfig(home).config.stop_grace_s + 10)) now = null;
+    const { config } = loadConfig(home);
+    if (!await until(async () => isOver() || (await endAlone(home, lead, config) && isOver()), config.stop_grace_s + 10)) now = null;
   }
   if (now === null) say(`${lead} was told to stop, but has not yet. Watch it with: codex-soma status`);
   else say(now === 'killed' ? `${lead} is stopped` : `${lead} is ${now}; that was faster than the stop`);
   return 0;
+}
+
+/**
+ * Without a watchdog, and with a runner that has died, nobody else ends what is left of a lead. True when it is done. A runner
+ * that is just starting sees the request to stop by itself.
+ */
+async function endAlone(home, id, { launch_grace_s: grace }) {
+  const p = paths(home);
+  const files = p.lead(id);
+  const row = getRow(readFleet(home), id);
+  const runner = recordOf(files.runner);
+  if (!['running', 'waiting'].includes(row.status) || lives(recordOf(p.watchdog)) || lives(runner) || Date.now() - row.launched_at < grace * 1000) return false;
+  const known = [runner?.codex, ...(runner?.children ?? [])].filter(Boolean);
+  await endLeftovers({ known, places: [row.worktree, files.tmp].filter(Boolean), since: runner?.start ?? row.launched_at, until: Date.now() });
+  updateFleet(home, (fleet) => {
+    const current = getRow(fleet, id);
+    if (current.status === row.status) transition(current, 'killed', { reason: stopReason(files.stop), now: Date.now() });
+  });
+  rmSync(files.stop, { force: true });
+  return true;
 }
 
 async function clean(args) {

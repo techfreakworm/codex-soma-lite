@@ -134,6 +134,15 @@ test('a dead runner is revived after 1, 5 and 15 minutes, and then given up', as
   assert.equal(s.events()[1][2].tail, 'last words of lead-a');
 });
 
+test('a lead that is given up leaves nothing running', async (t) => {
+  const s = scene(t, ['a'], { revive: { max: 0, cooldown_s: [1] } });
+  await s.tick();
+  s.file('a', 'runner', { pid: 101, start: 5000, phase: 'turn', beat: s.now, codex: { pid: 201, start: 5000 }, children: [{ pid: 202, start: 5000 }] });
+  s.set('a', 'running', { worktree: '/w/a' });
+  await s.tick(MIN);
+  assert.deepEqual([s.row('a').status, s.types().includes('GAVE_UP'), s.swept, s.searched], ['failed', true, [201, 202], ['/w/a', s.p.lead('a').tmp]]);
+});
+
 test('nobody is declared dead while tmux cannot be read, or while the process is there', async (t) => {
   const s = scene(t, ['a']);
   await s.tick();
@@ -269,6 +278,20 @@ test('the first failure gives one fix round, the second ends the task', async (t
   assert.deepEqual(s.events().filter(([type]) => type === 'GATE_FAILED').map(([, , payload]) => payload), [
     { round: 1, final: false, reasons: ['No commit.', 'Tests fail.'] }, { round: 2, final: true, reasons: ['Tests fail.'] },
   ]);
+});
+
+test('a worker that is slow to start is waited for, and not joined by a second one', async (t) => {
+  const s = scene(t, ['a']);
+  s.set('a', 'completing', { worktree: '/w/a' });
+  s.deps.startGate = async (id) => { s.gates.push(id); s.alive.set(300, 5000); return { pid: 300, start: 5000 }; };
+  await s.tick();
+  await s.tick(40_000);
+  assert.deepEqual(s.gates, ['a'], 'it is there, and has not said anything yet');
+  s.alive.delete(300);
+  await s.tick(1000);
+  assert.deepEqual(s.gates, ['a', 'a'], 'now it is gone');
+  await s.tick(10 * MIN);
+  assert.deepEqual(s.gates, ['a', 'a', 'a'], 'and one that hangs is given up some time');
 });
 
 test('checks that cannot be run are tried three times', async (t) => {

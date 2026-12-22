@@ -83,6 +83,7 @@ test('paths.lead names every file of one lead, and paths.orch the same files for
     turns: '/r/leads/task-1/turns.jsonl',
     stderr: '/r/leads/task-1/stderr.log',
     gate: '/r/leads/task-1/gate.json',
+    gateLock: '/r/leads/task-1/gate.lock',
     setupFiles: '/r/leads/task-1/setup-files.json',
     aside: '/r/leads/task-1/aside',
     budgetTripped: '/r/leads/task-1/BUDGET_TRIPPED',

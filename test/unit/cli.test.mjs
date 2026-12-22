@@ -202,6 +202,22 @@ test('an instruction reaches whoever holds the fleet', async (t) => {
   assert.match(await s.ok('tell', 'two'), /passed on to the session/);
 });
 
+test('kill ends what a dead runner has left, also when no watchdog is there to do it', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  const tree = path.join(s.w.home, 'worktrees/app/a');
+  fs.mkdirSync(tree, { recursive: true });
+  await sleep(1100); // start times are whole seconds
+  // Nobody has written it down, and its parent is gone.
+  const code = `const c = require('node:child_process').spawn('sleep', ['60'], { cwd: ${JSON.stringify(tree)}, detached: true, stdio: 'ignore' }); console.log(c.pid); c.unref();`;
+  const pid = Number((await run(process.execPath, ['-e', code], { env: s.w.env })).stdout);
+  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* it is gone */ } });
+  s.set('a', { status: 'running', worktree: tree, launched_at: Date.now() - 60_000 });
+  writeJsonAtomic(s.p.lead('a').runner, { pid: 4_000_000, start: Date.now() - 60_000, phase: 'turn', beat: Date.now() - 30_000, codex: null, children: [] });
+  assert.match(await s.ok('kill', 'a', 'enough'), /a is stopped/);
+  assert.deepEqual([pidStart(pid), s.row('a').status, s.row('a').reason, fs.existsSync(s.p.lead('a').stop)], [null, 'killed', 'enough', false]);
+});
+
 test('clean removes the worktree of a finished task, and its branch when that is safe', async (t) => {
   const s = scene(t);
   await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));

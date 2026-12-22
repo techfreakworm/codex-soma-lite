@@ -1,5 +1,94 @@
 # codex-soma-lite
 
-Run a fleet of OpenAI Codex CLI leads from one orchestrator session: queue work, each lead picks a harness, you answer only when asked.
+Run a fleet of OpenAI Codex CLI sessions on your own machine. You queue tasks. Each task gets its own session, called a
+*lead*, which works alone on its own git branch and asks when a decision isn't its to make. A task counts as done when
+your checks pass, not when the model says so. What you get is one branch per task. Nothing is ever pushed or merged.
 
-A sibling of [claude-soma-lite](https://github.com/techfreakworm/claude-soma-lite), for Codex. Work in progress.
+A sibling of [claude-soma-lite](https://github.com/techfreakworm/claude-soma-lite), for Codex.
+
+> **Status:** first version. The whole path from backlog to checked branch is tested with the real `codex` binary and a
+> scripted model. It hasn't run with a live model yet.
+
+## How it works
+
+```
+backlog → queue → watchdog → one lead per task → checks → branch soma/<id>
+                                 │        ▲
+                              question  answer
+                                 ▼        │
+                           orchestrator, or you
+```
+
+- The **watchdog** is a small program without any AI in it. It starts leads, brings dead ones back, runs the checks and
+  shows notifications.
+- A **lead** is one Codex thread that is run turn by turn with `codex exec`. A small runner process starts each turn and
+  stops the lead at its budget.
+- The **orchestrator** is a Codex session that answers the leads' questions and corrects a wrong approach. It is
+  optional: you can do the same from the command line.
+
+Everything the fleet knows is in plain files under `~/.codex-soma`, so after a crash or a reboot `codex-soma up` goes on
+where it was.
+
+## What you need
+
+macOS, Node 24 or later, git, tmux, and Codex CLI 0.174.x, logged in. There are no npm packages to install. Linux is
+untested.
+
+## Quick start
+
+```sh
+ln -s "$PWD/bin/codex-soma.mjs" ~/.local/bin/codex-soma     # any folder on your PATH
+codex-soma init                                             # makes ~/.codex-soma
+```
+
+Name your repository in `~/.codex-soma/codex-soma.json`. `setup` is optional: it prepares a fresh checkout, because
+leads have no network.
+
+```json
+{ "repos": { "app": { "path": "/Users/me/app", "base_branch": "main", "setup": "npm ci" } } }
+```
+
+Write a backlog. The indented lines are the brief, and `verify:` is the command that decides whether the task is done:
+
+```markdown
+- [ ] export-csv: Export the report as CSV
+  Add an "Export" button to the report page. Keep the column order of the table.
+  verify: npm test
+```
+
+Then:
+
+```sh
+codex-soma doctor                                    # is everything in place?
+codex-soma enqueue --markdown backlog.md --repo app
+codex-soma up                                        # starts the watchdog, and with it the first leads
+codex-soma orch "Answer from the notes in /Users/me/app/NOTES.md. Leave anything about pricing to me."
+codex-soma status
+```
+
+`codex-soma help` lists all commands. [RUNBOOK.md](RUNBOOK.md) covers daily use and what to do when something goes wrong.
+
+## What a lead may do
+
+Its shell commands run in Codex's own sandbox:
+
+- It can write to its worktree, its branch and a private temp folder.
+- It has no network, and it can't change other branches, `~/.codex`, your git settings or the fleet's own state.
+- It **can read** every file that you can read, and what it reads goes to the model provider. Don't run it on a machine
+  where that is a problem.
+- Your `setup` command runs outside the sandbox, before the lead starts. Only you can set it.
+
+[docs/plan.md](docs/plan.md) §7 has the full list, with the evidence for each point.
+
+## Tests
+
+```sh
+npm test                 # everything, with a fake codex
+npm run test:contract    # the same fleet on the real codex, with a scripted model: no login, no quota
+```
+
+## More
+
+- [RUNBOOK.md](RUNBOOK.md): how to operate it
+- [docs/plan.md](docs/plan.md): design, protocols and open points
+- [docs/research/codex-cli-0.174.md](docs/research/codex-cli-0.174.md): what Codex CLI 0.174 really does, measured

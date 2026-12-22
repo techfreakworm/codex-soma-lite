@@ -1,0 +1,195 @@
+# Runbook
+
+How to operate codex-soma day to day. `codex-soma help` lists every command; the [README](README.md) covers installing.
+
+## Know this first
+
+- **Nothing is fetched.** A lead starts from your *local* copy of the base branch. Update it yourself before you queue
+  work: `git -C /Users/me/app pull`.
+- **`codex-soma down` stops only the watchdog.** Leads that are running go on, unwatched: nobody revives them, checks
+  their work or notifies you. Their budgets still hold, because each lead's own runner enforces them. `down --all` stops
+  the leads and the orchestrator too.
+- **H4 and H6 results are graded by the lead that made them.** H4 is work that no command can check, H6 is a report. An
+  independent reviewer is planned, but isn't there yet. The digest marks these tasks. Read them before you use them.
+- **A finished task is a branch**, `soma/<id>`, in your repository. Nothing is pushed or merged, and nothing is cleaned
+  up for you.
+- **It uses your Codex quota.** `up` prints what the waiting tasks could cost at the very most, before it starts any.
+
+## A normal run
+
+```sh
+codex-soma doctor
+codex-soma enqueue --markdown backlog.md --repo app
+codex-soma up
+codex-soma orch "Answer from NOTES.md in /Users/me/app. Leave pricing to me."   # optional
+codex-soma status          # as often as you like; it costs nothing
+codex-soma digest          # what is done, what needs you
+```
+
+You get a desktop notification when a lead needs an answer, when tasks finish or fail, and when nothing is left to run.
+
+Without an orchestrator you answer the leads yourself. With one, it answers what it can from your instruction and tells
+you about the rest. Give it more instructions at any time: `codex-soma tell "Prefer the smaller change"`.
+
+## Writing tasks
+
+```markdown
+- [ ] export-csv: Export the report as CSV
+  Add an "Export" button to the report page. Keep the column order of the table.
+  verify: npm test
+```
+
+| part | rule |
+|---|---|
+| id | lower-case letters, digits and `-`, starting with a letter. It names the branch. A second attempt needs a new id |
+| brief | everything the lead has to know. It gets this text and the repository, not your backlog or your notes |
+| `verify:` | one command that fails while the task isn't done. It runs without network, in a checkout where only your `setup` command has run. Without it the lead proposes one, and the digest says so |
+
+Finished items (`- [x]`) are skipped. A JSON file can say more. This task builds on the branch of another one:
+
+```json
+[{ "id": "export-xls", "title": "Export as Excel too", "repo": "app", "brief": "Add it to the same button.",
+   "verify_hint": "npm test", "base_branch": "soma/export-csv" }]
+```
+
+Queue it with `codex-soma enqueue --file tasks.json`.
+
+Tasks that touch the same code belong in one task. Leads don't see each other's branches, so you would have to merge two
+that conflict.
+
+**When is a task done?** When the lead says so and all of this holds: there is a commit on its branch, the worktree is
+clean, no commit message has a co-author or "Generated with" line, and the verify command passes. If something is missing,
+the lead gets one more round with the exact reasons. If you do want such lines in commit messages, set
+`"forbid_trailers": false`.
+
+## When something needs you
+
+`codex-soma status` shows one line per task.
+
+| status | what happened | what to do |
+|---|---|---|
+| `waiting`, asks: … | The lead has a question. After 30 minutes it gives its slot back and shows as `parked` | `codex-soma answer ID "…"`. It goes on by itself |
+| `parked`, out of budget | It reached a cap | `codex-soma budget ID --tokens N`, where N is the new cap, not the increase. It goes on by itself. Or `kill` it |
+| `parked`, says nothing | It ended several turns without a report | `codex-soma peek ID`, then `codex-soma send ID "…"`. It goes on by itself |
+| `parked`, usage limit | Your Codex account hit its limit | Nothing. It goes on after the reset |
+| `failed`, the lead reported: … | It says why it can't finish | Remove the cause, then `codex-soma resume ID "what changed"` |
+| `failed`, checks failed twice | `codex-soma digest` shows the reasons. The work is on the branch | `resume` it with advice, which gives it two new rounds, or finish it by hand |
+| `failed`, setup: branch-exists | `soma/<id>` is already in your repository | Delete or rename that branch and `resume`, or queue the task under a new id |
+| `failed`, setup: base-missing | The base branch doesn't exist locally | Create it, then `resume` |
+| `failed`, setup: exit, timeout or dirty-tree | Your `setup` command failed, took too long or changed files that git tracks. Its output is in `logs/<id>.setup.log` | Fix the command in the settings, then `resume`. `npm ci` keeps the tree clean, `npm install` may not |
+| `failed`, auth: … | Codex is logged out. The queue is paused as well | `codex login`, `codex-soma queue resume`, `codex-soma resume ID` |
+| `failed`, transient: … | OpenAI was in trouble for more than ten minutes | `resume` it later |
+| `failed`, given up | Its runner died four times in a row | `codex-soma peek ID` and `leads/<id>/stderr.log` show why. Then `resume` |
+| `failed`, thread: … | Its history is gone or damaged | Queue the rest as a new task with `"base_branch": "soma/<id>"` |
+| `failed`, bus: … or config: … | Codex couldn't start | `codex-soma doctor`, and `leads/<id>/stderr.log` |
+
+Files are relative to `~/.codex-soma`. `resume` always continues the same conversation in the same worktree.
+
+To steer a lead that is working: `codex-soma send ID "…"`. It hears you with its next report or its next turn, not in the
+middle of a command. To stop it: `codex-soma kill ID "why"`. Its branch and worktree stay.
+
+To hold back new leads without touching the running ones: `codex-soma queue pause`, later `codex-soma queue resume`.
+
+## Taking the results
+
+```sh
+git -C /Users/me/app log main..soma/export-csv
+git -C /Users/me/app diff main...soma/export-csv
+```
+
+Merge it however you like. Then clean up:
+
+```sh
+git -C /Users/me/app worktree remove ~/.codex-soma/worktrees/app/export-csv     # --force if a check left files behind
+git -C /Users/me/app branch -d soma/export-csv
+```
+
+Keep the worktree of a task that you may still want to `resume`.
+
+## Stopping, sleeping, rebooting
+
+| situation | what happens |
+|---|---|
+| `down`, later `up` | The watchdog catches up on whatever the leads did meanwhile |
+| `down --all`, later `up` | Every lead continues its conversation. Start the orchestrator again with `codex-soma orch` |
+| reboot or crash | The same as `down --all`. Nothing starts by itself: run `up`, and `orch` if you use it |
+| the Mac sleeps | Everything pauses and goes on when it wakes. The time isn't counted against any budget. For a long run keep it awake: `caffeinate -i` in another terminal |
+
+## The orchestrator
+
+**Headless** (`codex-soma orch`) is the simple choice. It runs only when something happens. It can read files, but change
+nothing except through the fleet's own tools. `codex-soma attach orch` shows what it is doing, and `codex-soma orch --stop` ends it.
+
+It has a budget of its own, `orch.tokens` in the settings (3 million by default). When that is used up it stops answering
+and you get a notification. Raise the number, and it goes on by itself. Or let it start over with an empty memory:
+`codex-soma orch --stop`, then `codex-soma orch --new "…"`. The state of the fleet isn't lost with its memory.
+
+**Interactive:** any Codex session of yours can take the fleet.
+
+1. Once: `codex-soma init --register`. This changes `~/.codex/config.toml` and prints what it changed.
+2. In tmux: `codex --no-daemon`. Without that option Codex runs in a shared background process, and the watchdog can't
+   tell which terminal is yours.
+3. Tell it: "Call soma_adopt and follow the instructions it returns."
+
+The watchdog then types a short line into that terminal when something is urgent, but only while its input is empty.
+Outside tmux, or without `--no-daemon`, you have to ask it to look: "Check soma_inbox."
+
+Only one orchestrator holds the fleet at a time. If another session has it, `codex-soma orch` refuses; `--force` takes it
+over. A session that has been silent for ten minutes can be replaced without it.
+
+## Settings
+
+`~/.codex-soma/codex-soma.json` holds only what you want to change. It is read again every few seconds; a lead that is
+already running picks up a new model, budget or `setup` at its next start.
+
+```json
+{
+  "max_leads": 3,
+  "lead": { "model": "gpt-6.3-astra", "effort": "high" },
+  "repos": {
+    "app": { "path": "/Users/me/app", "base_branch": "main", "setup": "npm ci" },
+    "docs": { "path": "/Users/me/docs", "model": "gpt-6-luna", "effort": "low" }
+  }
+}
+```
+
+A lead chooses how to work, and that sets its budget. Whichever cap it reaches first stops it. Tokens are new input plus
+output plus a tenth of the cached input.
+
+| way of working | budget | tokens | requests | minutes |
+|---|---|---|---|---|
+| H1 one pass | `standard` | 4 million | 600 | 480 |
+| H2 until a check passes, H3 test first | `iterate` | 8 million | 600 | 720 |
+| H4 review its own work | `review` | 5 million | 600 | 600 |
+| H6 research | `research` | 2 million | 300 | 120 |
+
+These numbers are guesses until there is experience with real runs. Change them under `budgets`. All other settings, with
+their defaults, are in [docs/plan.md](docs/plan.md) §3.
+
+No new lead starts while 95 % of the account's five-hour or weekly limit is used.
+
+## Updating Codex
+
+This was built and tested against Codex CLI 0.174, and other versions may behave differently. Codex offers its updates in
+your own sessions; skip them until this project has been tested with the newer version. `codex-soma doctor` warns when
+the version isn't the tested one.
+
+`npm run test:contract` checks everything the fleet relies on against the real `codex` binary, with a scripted model: no
+login, no quota.
+
+## Where things are
+
+| in `~/.codex-soma` | |
+|---|---|
+| `codex-soma.json` | your settings |
+| `logs/<id>.log`, `logs/watchdog.log`, `logs/orch.log` | what was on the screen |
+| `leads/<id>/turns.jsonl`, `stderr.log` | everything Codex printed for a lead |
+| `leads/<id>/usage.json` | what it has used |
+| `worktrees/<repo>/<id>` | its checkout |
+| `events/`, `state/` | the fleet's memory. Don't edit it while something is running |
+| `digests/` | one digest per day, written when nothing is left to run |
+
+Two fleets on one machine need two folders and two tmux sockets: set `CODEX_SOMA_HOME` and `CODEX_SOMA_TMUX_SOCKET`.
+
+To remove everything: `codex-soma down --all`, remove the worktrees as shown above, `codex mcp remove codex_soma` if you
+registered it, and delete `~/.codex-soma`.

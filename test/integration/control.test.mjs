@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isAlive, needsTmux, sleep } from '../helpers.mjs';
+import { isAlive, needsTmux, sleep, waitFor } from '../helpers.mjs';
 import { ask, change, completed, createFleet, goodTurn, harness, report, started } from './support.mjs';
 
 test('kill ends the lead and everything it runs, and resume continues the same thread', needsTmux, async (t) => {
@@ -151,6 +151,24 @@ test('a server that a lead left running ends with the lead, and what the operato
   await fleet.until('a', 'done');
   assert.ok(!isAlive(server.pid), 'nobody else would ever end it');
   assert.equal(operator.exitCode ?? operator.signalCode, null, 'somebody may be looking at the work');
+});
+
+test('a program that has left the worktree ends with its lead as well', needsTmux, async (t) => {
+  const fleet = createFleet(t, {
+    leads: {
+      a: [[started, harness(),
+        { sh: '(cd "$TMPDIR" && exec nohup linger moved) > /dev/null 2>&1 &' }, // known by its folder
+        { sh: '(cd / && exec nohup linger away) > /dev/null 2>&1 & sleep 1.5' }, // seen below codex before its command ended
+        { hold: 'seen' }, change('a'), completed()]],
+    },
+  });
+  await fleet.enqueue('a');
+  await fleet.up();
+  for (const name of ['moved', 'away']) await fleet.lingering(name);
+  await waitFor(() => fleet.codex.log('shell').length === 2, { timeout: 30_000, what: () => `both commands to end\n${fleet.describe()}` });
+  fleet.codex.release('seen');
+  await fleet.until('a', 'done');
+  await fleet.ended(/linger (moved|away)/);
 });
 
 test('ERROR ends the task, and the operator hears what it takes to go on', needsTmux, async (t) => {

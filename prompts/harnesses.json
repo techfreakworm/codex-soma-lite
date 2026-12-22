@@ -1,0 +1,96 @@
+{
+  "H1": {
+    "name": "ONE-SHOT-PIPELINE",
+    "shape": "bounded",
+    "when": "small, crisp, low-risk; one pass is plausible",
+    "iteration": { "mode": "single-pass" },
+    "verify": { "kind": "mechanical-or-self-review" },
+    "stop_conditions": [
+      "the verify command passes on the last commit, or with no command a full re-read of the diff finds nothing left to fix: file COMPLETED",
+      "the verify command still fails after two fixes: supersede with H2, H3 or H4 rather than grinding",
+      "budget class exhausted"
+    ],
+    "budget_class": "standard",
+    "autonomy": "decide-within-ticket"
+  },
+  "H2": {
+    "name": "ITERATE-TO-GREEN",
+    "shape": "bounded",
+    "when": "a runnable repo gate exists",
+    "iteration": { "mode": "until-gate", "max_iterations": 10, "stagnation": 3, "no_progress": 5 },
+    "verify": { "kind": "mechanical" },
+    "stop_conditions": [
+      "the lead runs the verify command in full on the last commit and it passes: file COMPLETED, and the watchdog re-runs it",
+      "max_iterations reached: soma_ask with the last failure",
+      "stagnation: 3 iterations with the same failing signature, soma_ask",
+      "no_progress: 5 iterations without the failure count falling, soma_ask",
+      "budget class exhausted"
+    ],
+    "budget_class": "iterate",
+    "autonomy": "decide-within-ticket"
+  },
+  "H3": {
+    "name": "TDD-LOOP",
+    "shape": "bounded",
+    "when": "behavior is test-first specifiable and \"done\" is a runnable command",
+    "iteration": { "mode": "until-gate", "max_iterations": 10, "stagnation": 3, "no_progress": 5 },
+    "verify": { "kind": "mechanical" },
+    "stop_conditions": [
+      "every new test failed before the implementation and passes after it",
+      "the lead runs the verify command in full on the last commit and it passes: file COMPLETED, and the watchdog re-runs it",
+      "max_iterations reached: soma_ask with the last failure",
+      "stagnation: 3 iterations with the same failing signature, soma_ask",
+      "no_progress: 5 iterations without the failure count falling, soma_ask",
+      "budget class exhausted"
+    ],
+    "budget_class": "iterate",
+    "autonomy": "decide-within-ticket"
+  },
+  "H4": {
+    "name": "REVIEW-FIX-LOOP",
+    "shape": "bounded",
+    "when": "no mechanical gate captures correctness",
+    "iteration": { "mode": "rounds", "max_iterations": 3 },
+    "verify": { "kind": "self-review" },
+    "stop_conditions": [
+      "a full re-read of the diff against the brief raises no objection, and the verify command passes if there is one: file COMPLETED",
+      "3 rounds with objections still open: soma_ask with the objections verbatim",
+      "an objection only the operator can settle: soma_ask, do not argue it away",
+      "budget class exhausted"
+    ],
+    "budget_class": "review",
+    "autonomy": "decide-within-ticket"
+  },
+  "H5": {
+    "enabled": false,
+    "disabled_reason": "needs draft PRs, which are off in P0 because there is no forge yet",
+    "name": "BABYSITTER-FOLLOWUP",
+    "shape": "standing",
+    "when": "after a draft PR opens",
+    "iteration": { "mode": "poll" },
+    "verify": { "kind": "ci-and-review" },
+    "stop_conditions": [
+      "the PR is closed or merged by someone else: never by you",
+      "the operator says stop",
+      "a poll that finds nothing new must early-exit under ~5k tokens",
+      "budget class exhausted"
+    ],
+    "budget_class": "babysit",
+    "autonomy": "report-only"
+  },
+  "H6": {
+    "name": "RESEARCH-SPIKE",
+    "shape": "bounded",
+    "when": "the deliverable is a report, an RCA or an estimate, not code",
+    "iteration": { "mode": "single-pass" },
+    "verify": { "kind": "self-review" },
+    "stop_conditions": [
+      "every question the brief asks is answered in a committed file, with a source per claim",
+      "every claim was checked against its source again before COMPLETED",
+      "no production file was changed: a spike that edits code is the wrong harness",
+      "budget class exhausted"
+    ],
+    "budget_class": "research",
+    "autonomy": "ask-first"
+  }
+}

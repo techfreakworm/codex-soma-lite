@@ -103,7 +103,8 @@ test('a file that shrank or was replaced is read again from the start', () => {
   truncateSync(file, 0);
   appendFileSync(file, `${usageLine(7, 0, 0)}\n`);
   assert.deepEqual(tail.poll().usage, { input: 7, cached: 0, output: 0, requests: 1, est_tokens: 7 });
-  const replacement = newFile(chatter, usageLine(1, 0, 0), usageLine(2, 0, 0), usageLine(3, 0, 0));
+  const long = JSON.stringify({ type: 'response_item', payload: 'x'.repeat(5000) }); // the old offset lands inside it
+  const replacement = newFile(long, usageLine(1, 0, 0), usageLine(2, 0, 0), usageLine(3, 0, 0));
   renameSync(replacement, file);
   assert.equal(tail.poll().usage.requests, 3);
 });

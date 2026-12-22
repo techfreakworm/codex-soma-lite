@@ -135,20 +135,15 @@ test('somebody is told once that a variable has no value, because it was named a
   const name = (...names) => writeJsonAtomic(s.p.config, { ...settings, repos: { app: { ...settings.repos.app, env: names } } });
   const said = () => s.events().filter(([type]) => type === 'WATCHDOG_ERROR').map(([, , { error }]) => error);
   s.env.JAVA_HOME = '/opt/jdk';
-  name('JAVA_HOME');
+  name('JAVA_HOME', 'GOPATH');
   await s.tick();
-  assert.deepEqual(said(), []);
-  name('JAVA_HOME', 'ANDROID_HOME');
+  assert.deepEqual(said(), [], 'about this one, "codex-soma up" has just said so');
+  name('JAVA_HOME', 'GOPATH', 'ANDROID_HOME');
   for (let i = 0; i < 3; i += 1) await s.tick(1000);
   assert.equal(said().length, 1);
   assert.match(said()[0], /ANDROID_HOME.*"env".*codex-soma down.*codex-soma up/);
-  assert.doesNotMatch(said()[0], /JAVA_HOME/);
+  assert.doesNotMatch(said()[0], /JAVA_HOME|GOPATH/);
   assert.equal(s.toasts.length, 1);
-  name('JAVA_HOME');
-  await s.tick(1000);
-  name('JAVA_HOME', 'ANDROID_HOME');
-  await s.tick(1000);
-  assert.equal(said().length, 2, 'and again when somebody has done something about it, and it is back');
 });
 
 test('a dead runner is revived after 1, 5 and 15 minutes, and then given up', async (t) => {

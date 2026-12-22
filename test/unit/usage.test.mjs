@@ -75,12 +75,18 @@ test('the tail counts lines, and replies of the model for which there is no numb
 test('spending can be measured while there are numbers, however many commands a reply runs', () => {
   const tail = (requests, lines, unpaid = 0) => ({ usage: requests === null ? null : { requests }, lines, unpaid });
   const play = (...looks) => { const watch = createWatch(30_000); return [looks.map(([seen, commands, seconds = 1]) => watch.isBlind(seen, commands, seconds * 1000)), watch.moved]; };
-  assert.deepEqual(play([tail(null, 5), 0], [tail(null, 9), 2, 60], [tail(null, 9), 3, 29], [tail(null, 9), 3, 30]), [[false, false, false, true], false], 'never a number: three commands and half a minute');
-  assert.deepEqual(play([tail(null, 5), 0], [tail(1, 6), 1], [tail(1, 14), 9, 600]), [[false, false, false], true], 'one script with eight commands: codex writes a line for each');
-  assert.deepEqual(play([tail(7, 90), 0], [tail(7, 90), 4, 600], [tail(7, 90), 5]), [[false, false, true], false], 'five commands, and codex does not write here any more');
-  assert.deepEqual(play([tail(7, 90), 0], [tail(7, 92), 6], [tail(7, 92), 7]), [[false, false, true], false], 'the last lines that it wrote belong to two of them');
-  assert.deepEqual(play([tail(7, 90), 0], [tail(7, 99, 1), 9], [tail(7, 99, 2), 4], [tail(7, 99, 2), 5]), [[false, false, false, true], false], 'it writes, but no numbers for two replies');
-  assert.deepEqual(play([tail(7, 90), 0], [tail(8, 95), 4], [tail(9, 99), 8], [tail(9, 99), 12], [tail(9, 99), 13]), [[false, false, false, false, true], true], 'counted from the last new number');
+  assert.deepEqual(play([tail(null, 5), 0], [tail(null, 9), 2, 60], [tail(null, 9), 3, 61], [tail(null, 9), 3, 90], [tail(null, 9), 3, 91]), [[false, false, false, false, true], false], 'never a number: three commands, and half a minute after the third');
+  assert.deepEqual(play([tail(null, 5), 0], [tail(null, 9), 4, 50], [tail(1, 10), 4, 55], [tail(1, 10), 4, 600]), [[false, false, false, false], true], 'the first reply ends long after its commands, and its number comes then');
+  assert.deepEqual(play([tail(7, 90), 0], [tail(7, 98), 6, 10], [tail(7, 98), 9, 39], [tail(7, 98), 9, 40]), [[false, false, false, true], false], 'a thread that had some goes on without: the lines at the start of a turn say nothing');
+
+  // From here on this turn has had a number.
+  const before = [[tail(6, 80), 0], [tail(7, 90), 1]];
+  const after = (...looks) => { const [blind, moved] = play(...before, ...looks); assert.ok(moved); return blind.slice(before.length); };
+  assert.deepEqual(after([tail(7, 98), 9, 600]), [false], 'one script with eight commands: codex writes a line for each');
+  assert.deepEqual(after([tail(7, 90), 5, 600], [tail(7, 90), 6]), [false, true], 'five commands, and codex does not write here any more');
+  assert.deepEqual(after([tail(7, 92), 7], [tail(7, 92), 8]), [false, true], 'the last lines that it wrote belong to two of them');
+  assert.deepEqual(after([tail(7, 99, 1), 10], [tail(7, 99, 2), 5], [tail(7, 99, 2), 6]), [false, false, true], 'it writes, but no numbers for two replies');
+  assert.deepEqual(after([tail(8, 95), 5], [tail(9, 99), 9], [tail(9, 99), 13], [tail(9, 99), 14]), [false, false, false, true], 'counted from the last new number');
 });
 
 test('estTokens counts cached input at a tenth', () => {

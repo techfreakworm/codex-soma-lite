@@ -1,8 +1,8 @@
-# codex-soma-lite: P0 plan and spec
+# codex-soma-lite: plan and spec
 
-Date: 2026-12-22, revision 5 (as built, with the operator's decisions; §8.4 lists what changed since the first version).
+This describes the first version ("P0") as it is built, 23 December 2026. "P1" is what may come next (§11.1). §8.4 lists what changed since the first draft.
 Tested against `codex-cli 0.174.0`, Node 24.14, git 2.56, tmux 3.6a, macOS arm64.
-Inputs: `docs/research/codex-cli-0.174.md` (the "Codex report") and `prompts/`. "The sibling" is claude-soma-lite, which does the same for Claude Code; §2 compares the two.
+Inputs: `docs/research/codex-cli-0.174.md` (the "Codex report") and `prompts/`. "The sibling" is claude-soma-lite, which does the same for Claude Code; §2 compares the two. The **operator** is the person who runs the fleet, and a **lead** is a Codex thread that works on one task.
 
 **Evidence tags.** Every claim about Codex carries one of these:
 
@@ -12,7 +12,7 @@ Inputs: `docs/research/codex-cli-0.174.md` (the "Codex report") and `prompts/`. 
 | OFFLINE | seen with the real `codex` binary but no model and no quota: against a fake model server on localhost with a scratch `CODEX_HOME`, or through Codex's own inspection commands |
 | DOC | from help text, official docs or the binary's strings |
 | GUESS | our own estimate or inference |
-| **UNVERIFIED** | the first integration step must prove it (collected in §11.3) |
+| **UNVERIFIED** | nobody has seen it yet; §11.3 says what will show it |
 
 ---
 
@@ -22,18 +22,18 @@ Inputs: `docs/research/codex-cli-0.174.md` (the "Codex report") and `prompts/`. 
 
 One operator queues work. A deterministic watchdog admits it, one Codex lead per task, each in its own tmux session and git worktree on branch `soma/<id>`. A small Node **runner** owns its lead's worktree, the repo's setup command and the turns. A turn is one `codex exec`; every later message is a `codex exec resume` on the same thread. Leads report through a zero-dependency stdio MCP bus. An orchestrator answers questions and can veto a lead's approach. The watchdog revives dead runners, controls admission, and checks finished work before it counts as done. Nothing pushes, merges or opens a PR in P0.
 
-### 1.2 Decisions of the operator (22 December 2026)
+### 1.2 Basic decisions
 
 | # | question | decision |
 |---|---|---|
 | a | Who may be the orchestrator? | Any session that mounts the bus, held by one lease. The headless Codex orchestrator is the default |
 | b | New code or a port of claude-soma-lite? | New code. Its protocols and lessons carry over |
-| c | How much may a lead do? | A sandbox with its own branch only. **Internet is a switch per repository, off by default.** Connectors, plugins and computer use are always off; web search is off unless it gets a switch of its own per repository. Internet and "reads everything" together are the dangerous pair, so the folders with keys are denied for reading by default, and always where internet is on. Should that turn out to be impossible, `doctor` and the README say so at the top, and internet can't be used until the operator decides |
-| d | When does the repository exist, and for whom? | It becomes public after the smoke run and the operator's review. Until then it is local, and results are branches. From now on no file, fixture or commit message has personal paths, private project names, machine names or addresses |
+| c | How much may a lead do? | It works in a sandbox and can write its own branch only. Connectors, plugins and computer use are always off. **Internet and web search are switches per repository, off by default.** A lead that reads everything and can also send something out is the dangerous pair. So the places with keys and logins are closed to every lead, and with internet or web search on, the whole home is. For now both switches are locked, until it is proven that a lead can't get at passwords in the macOS keychain (§7) |
+| d | What becomes of the results? | They are branches in the operator's repository. Nothing is pushed or merged, and there are no pull requests in P0 |
 | e | Default lead model and effort | gpt-6.3-astra at high, two leads at a time. gpt-6-luna at low for smoke runs. `status` shows how much of the five-hour and weekly limits is used |
 | f | May a repo have a `setup` command that runs outside the sandbox? | Yes, one per repository, written by the operator, empty by default |
 
-One more rule: every probe and test has a `CODEX_HOME` of its own. The only exception is a live smoke run that needs the real login; `config.toml` is hashed before and after it.
+Two more rules. This repository is public, so no file, fixture or commit message has personal paths, private project names, machine names or addresses. And every probe and test has a `CODEX_HOME` of its own; the only exception is a live smoke run (§10), which needs the real login and compares a hash of `config.toml` before and after.
 
 ### 1.3 Fixed product decisions
 
@@ -43,17 +43,17 @@ One more rule: every probe and test has a `CODEX_HOME` of its own. The only exce
 | State root | `CODEX_SOMA_HOME`, default `~/.codex-soma`, must be absolute | with a relative one, every folder that a command is run in would get a fleet of its own |
 | tmux | socket `codex_soma` (`CODEX_SOMA_TMUX_SOCKET` overrides); sessions `lead-<id>`, `watchdog`, `orch` | other fleets live on other sockets |
 | MCP server name | `codex_soma` | tools appear as `mcp__codex_soma__soma_*` |
-| Branch | `soma/<id>` | ticket requirement. A new task is refused if the branch exists, because claude-soma-lite uses the same prefix |
+| Branch | `soma/<id>` | one per task, and named after it, so that its result is easy to find. A new task is refused if the branch exists, because claude-soma-lite uses the same prefix |
 | Runtime | Node >= 24, ES modules, `node:test`, zero npm dependencies | nothing to install |
 | Leads | `codex exec` only, never the TUI | the TUI stops on update, trust and hook prompts, and writes to `config.toml` (LIVE) |
 | Setup | optional `repos.<key>.setup`, written by the operator, run unsandboxed before the lead starts | a fresh worktree has no `node_modules`, and a lead has no network to install it |
 | Completion gate | commits, clean tree, no forbidden trailers, verify command; one fix round | "done" is what the checks say, not what the lead says |
 
-### 1.4 Where this plan departs from the design messages
+### 1.4 First ideas that did not hold
 
-| # | message | plan | reason |
+| # | first idea | how it is now | why |
 |---|---|---|---|
-| D1 | always pass inline `projects` trust | leads run **untrusted**, with `--ignore-rules` and no rules file | My "always pass trust" advice was about app-server `thread/start`, which saves trust to `config.toml`; `codex exec` never did (OFFLINE). Trust starts MCP servers that a repo defines, and a user-level `allow` rule runs its command outside the sandbox (both OFFLINE) |
+| D1 | mark each worktree as trusted on the command line, so that Codex doesn't write the trust into `config.toml` | leads run **untrusted**, with `--ignore-rules` and no rules file | only the app-server's `thread/start` saves trust there; `codex exec` never does (OFFLINE). And trust does harm: it starts MCP servers that a repo defines, and a user-level `allow` rule runs its command outside the sandbox (both OFFLINE) |
 | D2 | leads can move each other's branches; rename to `soma/<id>/work` | keep `soma/<id>`; writable refs are only the lead's own ref file, its `.lock` and its reflog | closes the same hole without a rename. Other `soma/*` branches, new branches and `main` were denied; commit, amend and soft reset worked (OFFLINE) |
 | D3 | spawner runs setup, watchdog runs the checks | the runner runs setup; the watchdog starts the checks in a worker process and acts on the result in a later tick | either can take 15 minutes, and a tick that waits cannot revive, meter or admit |
 | D4 | a parked lead re-acquires a slot | parking ends the runner; once the reason clears, the row is `queued` with `resume: true` | one way into a slot, no idle processes, and it matches the `soma_resume` rule |
@@ -68,7 +68,7 @@ One more rule: every probe and test has a `CODEX_HOME` of its own. The only exce
 | D13 | `init --register` wraps `codex mcp add` | plus the app-server's `config/batchWrite` for `env_vars` and timeouts | `codex mcp add` has no option for them (OFFLINE) |
 | D14 | O_EXCL lock; one cursor; never deliver twice | lock published with `link(2)`; one cursor per stream; at least once, with message ids | a lock file that is opened first and written then is empty for a moment, and whoever waits takes it for a dead one: with that, 60 of 60 contended runs failed in the sibling. One cursor across streams can skip a late event (GUESS). "Never twice" loses messages when a turn crashes |
 | D15 | backpressure on the primary window | on both windows, 5 h and weekly | an exhausted week does not show in the 5 h window |
-| D17 | the worktree's git folder is writable | only the single files a commit needs are | with the whole folder writable, a lead could change where git finds a repository's settings. Our checks, the operator's git and codex's own `git status` would then have run the lead's programs outside the sandbox (proven in a review, 22 December) |
+| D17 | the worktree's git folder is writable | only the single files a commit needs are | with the whole folder writable, a lead could change where git finds a repository's settings. Our checks, the operator's git and codex's own `git status` would then have run the lead's programs outside the sandbox (tried out, and it did) |
 | D16 | transient failures back off | also `--disable unbounded_connection_retries`; network errors retry without a limit | by default Codex had not given up after 75 s offline; with the switch it fails after 24 s and the runner decides (OFFLINE) |
 
 ---
@@ -107,7 +107,7 @@ One more rule: every probe and test has a `CODEX_HOME` of its own. The only exce
 | Backpressure | detector never built | real `rate_limits` from the rollout | changes |
 | Version gate and canary | closes the queue; canary never ran | doctor warns; contract tests against the real binary | substitute |
 | Settlement, notify, status, digest | digest never built | built | carries over |
-| Draft PR and writeback | `gh pr create --draft`, comments | branch-only record; the rest designed, off | dropped until (d) |
+| Draft PR and writeback | `gh pr create --draft`, comments | a record of the branch, nothing else | dropped from P0 |
 
 ---
 
@@ -520,11 +520,11 @@ The rollout is `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<thread_id>.jsonl`. At
 
 | the numbers are missing when | because |
 |---|---|
-| 3 commands or tool calls have finished, `blind_after_s` have passed, and there was never a number for this thread | codex writes the number of a reply before it runs what the reply asks for (OFFLINE) |
-| since the last new number, there are 5 more finished commands than new lines in the rollout | codex writes a line for each finished command before it reports it (OFFLINE), so it no longer writes here |
-| since the last new number, 5 commands have finished and the model has answered twice | each reply has a number (OFFLINE) |
+| a turn has brought no number yet, also on a thread that had some before, and `blind_after_s` have passed since its third command or tool call finished | codex writes the number of a reply when the reply has ended. It starts the commands earlier, so a few of them prove nothing (OFFLINE) |
+| later in a turn: since the last number, there are 5 more finished commands than new lines in the rollout | codex writes a line for each finished command before it reports it (OFFLINE), so it no longer writes here |
+| or since the last number, 5 commands have finished and the model has answered twice | each reply has a number (OFFLINE) |
 
-Commands without a new number prove nothing by themselves: one reply can be a script that runs many, and there is one number for all of them (OFFLINE; contract test with eight commands in one reply). The third such stop in a row fails the task; a turn whose numbers move starts the count again. The orchestrator takes no more turns, also when the watchdog starts it again, until somebody runs `codex-soma orch`. `blind_after_s` can't be more than 300, so that nobody switches this off with it.
+Commands without a new number prove nothing by themselves: one reply can be a script that runs many, and there is one number for all of them (OFFLINE; contract tests with eight commands in one reply, and with commands that finish before their reply has ended). The third such stop in a row fails the task; a turn whose numbers move starts the count again. The orchestrator takes no more turns, also when the watchdog starts it again, until somebody runs `codex-soma orch`. `blind_after_s` can't be more than 300, so that nobody switches this off with it.
 
 **Budget verdict:** `pct = max(est_tokens / tokens, requests / requests_cap, active_min / active_cap)`, ignoring caps set to 0. The caps come from the row's own raised caps, else the harness's class, else the enqueued `budget_class`, else `standard`. A class with all three off is refused at load.
 
@@ -672,7 +672,7 @@ What the CLI and the orchestrator can do to the fleet is one set of functions, `
 `init [--register]`, `doctor`, `up`, `down [--all]`, `orch "<instruction>" [--new] [--force]`, `orch --stop`, `tell`, `enqueue --file tasks.json`, `enqueue --markdown backlog.md --repo KEY`, `status [--json]`, `digest [--write]`, `events [--lines N] [--follow]`, `answer`, `send`, `kill`, `resume`, `budget ID [--tokens N] [--requests N] [--active-minutes N]`, `queue [status|pause|resume]`, `peek ID [--lines N]`, `attach`, `clean ID [--branch] [--force]`; internal: `runner ID`, `gate ID [--put-back]`, `watchdog [--once]`, `orch-runner [--new] [--force]`.
 Exit codes: 0 ok, 1 usage, 2 this machine cannot run it, 3 refused because of fleet state. `up` first prints the worst case: for every unfinished task the most that it can use, with raised caps and its own class, plus the orchestrator. `kill` returns when the lead has stopped, and names what it could not end. For a finished task it ends what is still running of it, or says that it is over. `clean` refuses when files are not committed, or commits not in the base branch with `--branch`. Files that git ignores and `setup` hasn't made count as well when the task failed or was killed; when it is done, they are only named.
 
-### 8.4 Changed since the first version of this plan (6a26beb)
+### 8.4 Changed since the first draft
 
 | area | change |
 |---|---|
@@ -701,16 +701,15 @@ Exit codes: 0 ok, 1 usage, 2 this machine cannot run it, 3 refused because of fl
 
 **Rules:** tests set `CODEX_SOMA_HOME`, `CODEX_HOME` and `CODEX_SOMA_TMUX_SOCKET` to temporary values and fail if any resolves to `~/.codex-soma`, `~/.codex` or `~/.soma`, or to a socket in use by a real fleet.
 
-### 9.1 Assessment: real codex against a scripted server
+### 9.1 The real codex against a scripted server
 
-**Recommendation: worth it for P0**, as the gate before any live run. It is cheap, needs no login or quota, and it found holes in this plan that no unit test would have. It is built: `test/fixtures/fake-provider.mjs` and `test/contract/`.
+The contract tests (`test/contract/`) run the real `codex` binary against `test/fixtures/fake-provider.mjs`, which plays the model. They are the gate before any live run. They need no login and no quota, and they found holes in this plan that no unit test would have found.
 
 | question | answer |
 |---|---|
 | What must the server speak? | One endpoint: `POST <base_url>/responses`, plain JSON in, `text/event-stream` out. Codex made no other request (no model list, no websocket, no compression, no auth) when configured with `model_providers.fake={name="fake",base_url="http://127.0.0.1:<port>/v1",wire_api="responses"}` and `model_provider="fake"` |
 | What does it send? | three events per reply: `response.created` with `response.id`; `response.output_item.done` with one item; `response.completed` with `response.id` and `usage` |
 | How do code-mode tool calls look? | the item is `{type:"custom_tool_call", call_id, name:"exec", input:"<JavaScript>", status:"completed"}`. Inside the script, shell is `tools.exec_command({cmd})` and our bus is `tools.mcp__codex_soma__soma_report({…})`. Output comes back as `custom_tool_call_output` in the next request's `input` |
-| How big? | the prototype server is 16 lines. As a fixture with a scenario helper, about 150 lines, plus about 200 lines of tests (GUESS) |
 | How fast? | 0.3 to 1 s per run |
 | Kill and revive? | script a `sleep`, kill, resume; the next request shows what the model would see |
 | Budget trip? | the script chooses the `usage` numbers, so a trip is exact |
@@ -726,7 +725,7 @@ Minimal script that makes the real codex commit, report and finish (ran in 0.5 s
   { text: "finished" } ]      // js → custom_tool_call "exec"; text → an assistant message, which ends the turn
 ```
 
-What the contract tests assert (each was seen by hand while checking this plan, except K10, where only trust entries were checked):
+What they assert:
 
 | # | assertion |
 |---|---|
@@ -769,7 +768,7 @@ Stop after S0 if anything in it fails.
 ### 11.1 Later, in this order
 
 1. An independent reviewer pass: a second, read-only `codex exec` that judges the diff against the brief, for H4 and H6. Until then those harnesses are graded only by the lead.
-2. GitHub and Jira comments, draft PRs, fetch before branching (after decision (d)); then H5.
+2. GitHub and Jira comments, draft PRs, fetch before branching; then H5.
 3. `codex app-server` leads with true mid-turn steering.
 4. A clone per lead, extra writable roots per repo, several accounts, Linux.
 
@@ -786,7 +785,7 @@ Stop after S0 if anything in it fails.
 | One Codex account | one usage limit stops every lead at once; that is what the limits phase is for |
 | Codex offers its update in the operator's own TUI | an update changes the binary under the fleet; doctor warns, contract tests re-check |
 
-### 11.3 UNVERIFIED: the build must prove these first
+### 11.3 UNVERIFIED: what nobody has seen yet
 
 | # | point | proven by |
 |---|---|---|

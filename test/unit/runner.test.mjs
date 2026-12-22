@@ -117,7 +117,8 @@ const { enqueue, getRow, readFleet, transition, updateFleet } = await import('..
 const { realDeps, writeJsonAtomic } = await import('../../lib/fsutil.mjs');
 const { pending, post } = await import('../../lib/mailbox.mjs');
 const { paths } = await import('../../lib/paths.mjs');
-const { runLead, runnerDeps } = await import('../../lib/runner.mjs');
+const { runLead } = await import('../../lib/runner.mjs');
+const { agentDeps } = await import('../../lib/agent.mjs');
 const lib = (name) => new URL(`../../lib/${name}.mjs`, import.meta.url).href;
 
 // Each start of `codex` plays the next turn of the script of its lead. The steps stand for what codex and the bus do.
@@ -169,7 +170,7 @@ function play(script, { settings = {}, repoSettings = {}, task = {} } = {}) {
   const files = paths(world.home).lead(id);
   return {
     id, repo, files, printed,
-    start: () => runLead({ home: world.home, id, deps: { ...runnerDeps, print: (line) => printed.push(line) } }),
+    start: () => runLead({ home: world.home, id, deps: { ...agentDeps, print: (line) => printed.push(line) } }),
     row: () => getRow(readFleet(world.home), id),
     fleetEvents: () => readStream(world.home, 'fleet').filter((e) => e.lead === id).map((e) => [e.type, e.payload]),
     call: (n) => JSON.parse(fs.readFileSync(path.join(dir, `argv${n}.json`), 'utf8')),

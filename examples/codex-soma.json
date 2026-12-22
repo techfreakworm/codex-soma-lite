@@ -1,0 +1,19 @@
+{
+  "max_leads": 2,
+  "lead": { "model": "gpt-6.3-astra", "effort": "high" },
+  "deny_read": ["~/Documents"],
+  "repos": {
+    "app": {
+      "path": "/Users/me/app",
+      "base_branch": "main",
+      "setup": "npm ci"
+    },
+    "docs": {
+      "path": "/Users/me/docs",
+      "base_branch": "main",
+      "internet": true,
+      "hosts": ["registry.npmjs.org"],
+      "effort": "medium"
+    }
+  }
+}

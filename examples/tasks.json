@@ -1,0 +1,19 @@
+[
+  {
+    "id": "export-xlsx",
+    "title": "Export the report as an Excel file too",
+    "repo": "app",
+    "brief": "The export button on the report page makes a CSV file. Let the user choose between CSV and Excel there. Both have the same rows and columns.\n\nDone when the tests of the CSV export also run for Excel.",
+    "verify_hint": "npm test",
+    "base_branch": "soma/export-csv"
+  },
+  {
+    "id": "guide-export",
+    "title": "Describe the new export in the user guide",
+    "repo": "docs",
+    "brief": "Add a section \"Exporting a report\" to guide/reports.md, after \"Filtering\". Cover both file types in at most 150 words, in the tone of the sections around it.\n\nDone when the guide builds without a warning.",
+    "verify_hint": "npm run build",
+    "budget_class": "standard",
+    "source": "asked for by support"
+  }
+]

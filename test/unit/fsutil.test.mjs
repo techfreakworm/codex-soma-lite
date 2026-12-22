@@ -207,16 +207,23 @@ test('a holder whose start time cannot be read is left alone', () => {
   assert.throws(() => withLock(lock, () => 1, { timeoutMs: 50, deps: me }), code('E_LOCK_TIMEOUT'));
 });
 
-test('an unreadable or damaged lock is never stolen', { skip: process.getuid?.() === 0 && 'root can read anything' }, () => {
+test('a lock that a power cut left damaged is free', () => {
   const dir = scratch();
-  const damaged = abandon(join(dir, 'damaged.lock'), fakeDeps({ pid: 100 }));
-  writeFileSync(damaged, 'garbage');
-  const locked = abandon(join(dir, 'locked.lock'), fakeDeps({ pid: 100 }));
-  chmodSync(locked, 0);
-  const me = () => fakeDeps({ pid: 200, alive: { 200: 5_000 } });
-  assert.throws(() => withLock(join(dir, 'damaged.lock'), () => 1, { timeoutMs: 50, deps: me() }), code('E_LOCK_TIMEOUT'));
-  assert.throws(() => withLock(join(dir, 'locked.lock'), () => 1, { timeoutMs: 50, deps: me() }), code('E_LOCK_TIMEOUT'));
-  assert.equal(readFileSync(damaged, 'utf8'), 'garbage');
+  for (const [name, left] of [['empty', ''], ['cut', '{"pid":1'], ['garbage', '\0\0\0']]) {
+    const lock = join(dir, `${name}.lock`);
+    writeFileSync(abandon(lock, fakeDeps({ pid: 100 })), left);
+    // The holder would still count as alive, so only the state of its record can let anybody in.
+    const me = fakeDeps({ pid: 200, alive: { 100: 1_000, 200: 5_000 } });
+    assert.equal(withLock(lock, () => 'in', { timeoutMs: 50, deps: me }), 'in', name);
+    assert.equal(withLock(lock, () => 'again', { timeoutMs: 50, deps: me }), 'again', name);
+  }
+});
+
+test('a lock that cannot be read may be held, so it is never stolen', { skip: process.getuid?.() === 0 && 'root can read anything' }, () => {
+  const lock = join(scratch(), 'locked.lock');
+  chmodSync(abandon(lock, fakeDeps({ pid: 100 })), 0);
+  const me = fakeDeps({ pid: 200, alive: { 200: 5_000 } });
+  assert.throws(() => withLock(lock, () => assert.fail('stolen'), { timeoutMs: 50, deps: me }), (e) => code('E_LOCK_TIMEOUT')(e) && /cannot be read/.test(e.message));
 });
 
 test('a waiter that acts on an old look at the lock backs off from a newer holder', () => {

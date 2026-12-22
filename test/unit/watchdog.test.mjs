@@ -1,0 +1,380 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createWorld } from '../helpers.mjs';
+import { loadConfig } from '../../lib/config.mjs';
+import { appendEvent, readStream, unread } from '../../lib/events.mjs';
+import { enqueue, getRow, readFleet, updateFleet } from '../../lib/fleet.mjs';
+import { readJson, realDeps, writeJsonAtomic } from '../../lib/fsutil.mjs';
+import { pending, post } from '../../lib/mailbox.mjs';
+import { paths } from '../../lib/paths.mjs';
+import { tick } from '../../lib/watchdog.mjs';
+
+const START = 1_800_000_000_000;
+const MIN = 60_000;
+
+/** A fleet on disk with a watchdog whose clock, processes, tmux and toasts are ours. */
+function scene(t, ids, settings = {}) {
+  const w = createWorld({ t, label: 'watchdog' });
+  const p = paths(w.home);
+  const s = { p, home: w.home, now: START, alive: new Map(), launched: [], gates: [], toasts: [], wakes: [], swept: [], sessions: [], wakeResult: { delivered: true, why: 'typed' } };
+  s.configure = (more) => writeJsonAtomic(p.config, { repos: { app: { path: w.dir } }, admission_stagger_s: 0, ...settings, ...more });
+  s.configure({});
+  s.enqueue = (...names) => updateFleet(w.home, (fleet) => enqueue(fleet, names.map((id) => ({ id, title: `T ${id}`, repo: 'app', brief: 'b' })), loadConfig(w.home).config, s.now));
+  s.enqueue(...ids);
+  s.row = (id) => getRow(readFleet(w.home), id);
+  s.set = (id, status, patch = {}) => updateFleet(w.home, (fleet) => { Object.assign(getRow(fleet, id), { status, ...patch }); });
+  s.events = (from = 0) => readStream(w.home, 'fleet').slice(from).map((e) => [e.type, e.lead, e.payload]);
+  s.types = () => s.events().map(([type]) => type);
+  s.file = (id, name, value) => writeJsonAtomic(p.lead(id)[name], value);
+  /** A runner that is up: pid 100 and more. */
+  s.runner = (id, pid, more = {}) => { s.alive.set(pid, 5000); s.file(id, 'runner', { pid, start: 5000, phase: 'turn', beat: s.now, ...more }); };
+  s.deps = {
+    ...realDeps, home: w.home, now: () => s.now, memory: {},
+    isAlive: (pid) => pid === process.pid || s.alive.has(pid), pidStart: (pid) => (pid === process.pid ? 1 : s.alive.get(pid) ?? null),
+    tmux: { list: async () => s.sessions, capture: async (name) => `last words of ${name}` },
+    launchRunner: async (id) => { s.launched.push(id); }, startGate: async (id) => { s.gates.push(id); },
+    sweep: async (list) => { s.swept.push(...list.map(({ pid }) => pid)); return []; },
+    toast: async (toast) => { s.toasts.push(toast); return true; }, wake: async (call) => { s.wakes.push(call.text); return s.wakeResult; },
+  };
+  s.tick = async (after = 0) => { s.now += after; const result = await tick(s.deps); assert.deepEqual(result.errors, []); return result; };
+  return s;
+}
+
+// ----------------------------------------------------------------------------------------------------------- admission
+
+test('one task starts per tick, resumed ones first, never more than there are slots', async (t) => {
+  const s = scene(t, ['a', 'b', 'c', 'd']);
+  s.set('c', 'queued', { resume: true });
+  await s.tick();
+  assert.deepEqual(s.launched, ['c']);
+  assert.deepEqual([s.row('c').status, s.row('c').launched_at], ['running', START]);
+  s.runner('c', 101);
+  await s.tick(1000);
+  s.runner('a', 102);
+  await s.tick(1000);
+  assert.deepEqual(s.launched, ['c', 'a'], 'max_leads is 2');
+  assert.deepEqual(s.events(), [['SPAWNED', 'c', { attempt: 0, resume: true }], ['SPAWNED', 'a', { attempt: 0, resume: false }]]);
+});
+
+test('a paused queue, a frozen account and the stagger each hold admission back', async (t) => {
+  const s = scene(t, ['a', 'b'], { admission_stagger_s: 15 });
+  writeJsonAtomic(s.p.queuePaused, {});
+  await s.tick();
+  assert.deepEqual(s.launched, []);
+  fs.rmSync(s.p.queuePaused);
+  await s.tick();
+  s.runner('a', 101);
+  await s.tick(14_000);
+  assert.deepEqual(s.launched, ['a']);
+  await s.tick(1000);
+  assert.deepEqual(s.launched, ['a', 'b']);
+});
+
+test('a leftover stop file does not end a lead that was resumed', async (t) => {
+  const s = scene(t, ['a']);
+  s.file('a', 'stop', {});
+  await s.tick();
+  assert.ok(!fs.existsSync(s.p.lead('a').stop));
+});
+
+// ------------------------------------------------------------------------------------------------------------- revival
+
+test('a dead runner is revived after 1, 5 and 15 minutes, and then given up', async (t) => {
+  const s = scene(t, ['a']);
+  await s.tick();
+  await s.tick(14_000);
+  assert.deepEqual(s.types(), ['SPAWNED'], 'a runner gets a moment to come up');
+  for (const [i, minutes] of [1, 5, 15].entries()) {
+    await s.tick(MIN);
+    assert.equal(s.row('a').attempts, i + 1);
+    await s.tick(minutes * MIN - 1000);
+    assert.equal(s.launched.length, i + 1, `not before ${minutes} min`);
+    await s.tick(1000);
+    assert.equal(s.launched.length, i + 2);
+  }
+  await s.tick(MIN);
+  assert.equal(s.row('a').status, 'failed');
+  assert.deepEqual(s.types(), ['SPAWNED', 'LEAD_DEAD', 'REVIVED', 'LEAD_DEAD', 'REVIVED', 'LEAD_DEAD', 'REVIVED', 'LEAD_DEAD', 'GAVE_UP', 'FLEET_DRAINED']);
+  assert.equal(s.events()[1][2].tail, 'last words of lead-a');
+});
+
+test('nobody is declared dead while tmux cannot be read, or while the process is there', async (t) => {
+  const s = scene(t, ['a']);
+  await s.tick();
+  s.sessions = null;
+  await s.tick(MIN);
+  assert.deepEqual(s.types(), ['SPAWNED']);
+  s.sessions = [];
+  s.runner('a', 101);
+  await s.tick(MIN);
+  assert.deepEqual(s.types(), ['SPAWNED']);
+  s.alive.set(101, 999_999);
+  await s.tick(MIN);
+  assert.deepEqual(s.types(), ['SPAWNED', 'LEAD_DEAD'], 'the same pid, but another process');
+});
+
+test('a runner that was shut down, or died while waiting, comes back without using an attempt', async (t) => {
+  const s = scene(t, ['a', 'b']);
+  s.set('a', 'running', { launched_at: START - MIN });
+  s.file('a', 'runner', { pid: 1, start: 1, phase: 'stopped', beat: START - 1000 });
+  s.set('b', 'waiting', { launched_at: START - 60 * MIN });
+  await s.tick();
+  assert.deepEqual(s.launched, ['a', 'b']);
+  assert.deepEqual([s.row('a').attempts, s.row('b').attempts], [0, 0]);
+  await s.tick(MIN);
+  assert.equal(s.row('a').attempts, 1, 'but one that never came up after that counts');
+});
+
+test('a stop that finds no runner is carried out by the watchdog', async (t) => {
+  const s = scene(t, ['a']);
+  s.set('a', 'running', { launched_at: START - MIN });
+  s.file('a', 'runner', { pid: 77, start: 1, phase: 'turn', codex: { pid: 78, start: 1 }, children: [{ pid: 79, start: 1 }] });
+  s.file('a', 'stop', {});
+  await s.tick();
+  assert.equal(s.row('a').status, 'killed');
+  assert.deepEqual(s.swept, [78, 79]);
+  assert.deepEqual(s.launched, []);
+});
+
+// ---------------------------------------------------------------------------------------------------------------- gate
+
+const VERDICT = { state: 'done', round: 1, tries: 1, pass: true, reasons: [], verify_files: [], verify: { status: 'pass', source: 'task', command: 'npm test', exit_code: 0, secs: 3 }, facts: { head: 'abc', ahead: 2, signed: true, dirty: [], trailers: [], on_branch: true } };
+const completing = (t) => {
+  const s = scene(t, ['a']);
+  s.set('a', 'completing', { branch: 'soma/a', thread_id: 'x' });
+  return s;
+};
+
+test('a finished task is checked by a worker, and only then done', async (t) => {
+  const s = completing(t);
+  await s.tick();
+  assert.deepEqual(s.gates, ['a']);
+  await s.tick(1000);
+  s.alive.set(300, 5000);
+  s.file('a', 'gate', { ...VERDICT, state: 'running', pid: 300, start: 5000 });
+  await s.tick(10 * MIN);
+  assert.deepEqual([s.gates.length, s.row('a').status], [1, 'completing'], 'a long verify is waited for, but does not hold up the tick');
+  s.file('a', 'gate', VERDICT);
+  await s.tick();
+  assert.equal(s.row('a').status, 'done');
+  assert.equal(s.row('a').gate_result.facts.head, 'abc');
+  assert.deepEqual(s.events().slice(0, 2), [
+    ['VERIFY', 'a', { status: 'pass', source: 'task', exit_code: 0, secs: 3, round: 1 }],
+    ['WRITEBACK_OK', 'a', { target: 'branch', ref: 'soma/a', head: 'abc', ahead: 2, signed: true, verify: 'pass', verify_source: 'task' }],
+  ]);
+});
+
+test('the first failure gives one fix round, the second ends the task', async (t) => {
+  const s = completing(t);
+  await s.tick();
+  s.file('a', 'gate', { ...VERDICT, pass: false, reasons: ['No commit.', 'Tests fail.'] });
+  await s.tick();
+  assert.deepEqual([s.row('a').status, s.row('a').gate_rounds, s.row('a').attempts], ['running', 1, 0]);
+  assert.deepEqual(s.launched, ['a']);
+  const [mail] = pending(s.home, 'a');
+  assert.equal(mail.kind, 'gate');
+  assert.match(mail.text, /No commit\.[\s\S]*Tests fail\./);
+  s.runner('a', 101);
+  s.set('a', 'completing');
+  await s.tick();
+  assert.deepEqual(s.gates, ['a', 'a'], 'the verdict of round 1 is not used again');
+  s.file('a', 'gate', { ...VERDICT, round: 2, pass: false, reasons: ['Tests fail.'] });
+  await s.tick();
+  assert.equal(s.row('a').status, 'failed');
+  assert.deepEqual(s.events().filter(([type]) => type === 'GATE_FAILED').map(([, , payload]) => payload), [
+    { round: 1, final: false, reasons: ['No commit.', 'Tests fail.'] }, { round: 2, final: true, reasons: ['Tests fail.'] },
+  ]);
+});
+
+test('checks that cannot be run are tried three times', async (t) => {
+  const s = completing(t);
+  await s.tick();
+  await s.tick(MIN);
+  assert.equal(s.gates.length, 2, 'the first worker never reported');
+  s.file('a', 'gate', { state: 'error', round: 1, tries: 2, message: 'git broke', verify_files: ['x'] });
+  await s.tick(MIN);
+  assert.equal(readJson(s.p.lead('a').gate).tries, 3);
+  assert.deepEqual(readJson(s.p.lead('a').gate).verify_files, ['x']);
+  s.file('a', 'gate', { state: 'error', round: 1, tries: 3, message: 'git broke' });
+  await s.tick(MIN);
+  assert.equal(s.row('a').status, 'failed');
+  assert.match(s.events().find(([type]) => type === 'GATE_FAILED')[2].reasons[0], /git broke/);
+});
+
+test('a task can be stopped while it is being checked', async (t) => {
+  const s = completing(t);
+  s.alive.set(300, 5000);
+  s.file('a', 'gate', { ...VERDICT, state: 'running', pid: 300, start: 5000 });
+  s.file('a', 'stop', {});
+  await s.tick();
+  assert.equal(s.row('a').status, 'killed');
+  assert.deepEqual(s.swept, [300]);
+});
+
+// ------------------------------------------------------------------------------------------- parked, limits and budgets
+
+test('a parked lead returns to the queue when what stopped it is gone', async (t) => {
+  const s = scene(t, ['ask', 'cash', 'limit', 'still'], { max_leads: 1 });
+  s.enqueue('busy');
+  s.set('busy', 'running', { launched_at: START });
+  s.runner('busy', 101);
+  s.set('ask', 'parked', { reason: 'needs-input', question: { id: 'q1', text: '?', asked_at: 1 } });
+  s.set('cash', 'parked', { reason: 'budget' });
+  s.file('cash', 'budgetTripped', {});
+  s.file('cash', 'usage', { est_tokens: 5_000_000, requests: 1, active_minutes: 1 });
+  s.set('limit', 'parked', { reason: 'usage-limit', parked_until: START + MIN });
+  s.set('still', 'parked', { reason: 'stalled' });
+  await s.tick();
+  assert.deepEqual(['ask', 'cash', 'limit', 'still'].map((id) => s.row(id).status), ['parked', 'parked', 'parked', 'parked']);
+  post(s.home, 'ask', { kind: 'budget', text: 'x' });
+  post(s.home, 'still', { kind: 'message', text: 'go on' });
+  await s.tick();
+  assert.deepEqual([s.row('ask').status, s.row('still').status], ['parked', 'queued']);
+  post(s.home, 'ask', { kind: 'answer', question_id: 'q1', text: 'x' });
+  s.set('cash', 'parked', { caps: { tokens: 6_000_000, requests: null, active_minutes: null } });
+  await s.tick(2 * MIN);
+  assert.deepEqual(['ask', 'cash', 'limit'].map((id) => [s.row(id).status, s.row(id).resume]), [['queued', true], ['queued', true], ['queued', true]]);
+  assert.ok(!fs.existsSync(s.p.lead('cash').budgetTripped));
+});
+
+test('a nearly full rate-limit window holds admission until it resets, and is reported once', async (t) => {
+  const s = scene(t, ['a', 'b']);
+  s.set('a', 'running', { launched_at: START });
+  s.runner('a', 101);
+  s.file('a', 'usage', { est_tokens: 1, requests: 1, active_minutes: 1, rate: { at: START, primary: { used_percent: 20, resets_at_s: START / 1000 + 60 }, secondary: { used_percent: 97, window_minutes: 10080, resets_at_s: START / 1000 + 600 } } });
+  await s.tick();
+  await s.tick(5000);
+  assert.deepEqual(s.launched, []);
+  assert.deepEqual(s.events(), [['LIMITED', null, { reason: 'threshold', window: 'secondary', used_percent: 97, resets_at: START + 600_000 }]]);
+  assert.equal(readJson(s.p.backpressure).active, true);
+  await s.tick(10 * MIN);
+  assert.equal(readJson(s.p.backpressure).active, false);
+  assert.deepEqual(s.launched, ['b']);
+});
+
+test('one lead at its usage limit holds back all others', async (t) => {
+  const s = scene(t, ['a', 'b']);
+  s.set('a', 'parked', { reason: 'usage-limit', parked_until: START + 5 * MIN });
+  await s.tick();
+  assert.deepEqual(s.launched, []);
+  assert.equal(s.events()[0][2].reason, 'usage-limit');
+  await s.tick(5 * MIN);
+  assert.deepEqual(s.launched, ['a']);
+});
+
+test('the watchdog trips a budget the runner did not', async (t) => {
+  const s = scene(t, ['a']);
+  s.set('a', 'running', { launched_at: START });
+  s.runner('a', 101);
+  s.file('a', 'usage', { est_tokens: 4_000_000, requests: 5, active_minutes: 1 });
+  await s.tick();
+  await s.tick(5000);
+  assert.ok(fs.existsSync(s.p.lead('a').budgetTripped));
+  assert.deepEqual(s.events().map(([type, , payload]) => [type, payload.pct]), [['BUDGET', 100]]);
+});
+
+// ------------------------------------------------------------------------------------------------------ settle and notify
+
+test('a fleet that has nothing left to do says so once, with a digest', async (t) => {
+  const s = scene(t, ['a', 'b']);
+  await s.tick();
+  s.set('a', 'done', { gate_result: VERDICT });
+  s.set('b', 'parked', { reason: 'stalled' });
+  await s.tick(1000);
+  await s.tick(1000);
+  assert.deepEqual(s.events().filter(([type]) => type === 'FLEET_DRAINED').map(([, , payload]) => payload), [{ counts: { done: 1, parked: 1 } }]);
+  assert.match(fs.readFileSync(s.p.digest('2027-01-15'), 'utf8'), /1 done, 1 parked/);
+  s.enqueue('c');
+  await s.tick(1000);
+  s.set('c', 'killed');
+  await s.tick(1000);
+  assert.equal(s.types().filter((type) => type === 'FLEET_DRAINED').length, 2, 'and again after more work');
+});
+
+test('a lead that will continue by itself keeps the fleet from being drained', async (t) => {
+  const s = scene(t, ['a']);
+  s.set('a', 'parked', { reason: 'usage-limit', parked_until: START + MIN });
+  await s.tick();
+  assert.deepEqual(s.types(), ['LIMITED']);
+});
+
+test('urgent events are shown at once, finished tasks together, and nobody\'s inbox is read', async (t) => {
+  const s = scene(t, []);
+  appendEvent(s.home, 'x', { type: 'NEEDS_INPUT', payload: { question_id: 'q', question: 'Which\none?' } });
+  appendEvent(s.home, 'x', { type: 'MILESTONE', payload: { note: 'n' } });
+  for (const lead of ['a', 'b']) appendEvent(s.home, 'fleet', { type: 'WRITEBACK_OK', lead, payload: { ref: `soma/${lead}`, ahead: 2, verify: 'pass' } });
+  await s.tick();
+  assert.deepEqual(s.toasts, [{ title: 'codex-soma: x needs an answer', body: 'Which one?' }]);
+  await s.tick(9000);
+  assert.equal(s.toasts.length, 1);
+  await s.tick(1000);
+  assert.deepEqual(s.toasts[1], { title: 'codex-soma: 2 tasks done', body: 'a: soma/a, 2 commits, checks pass · b: soma/b, 2 commits, checks pass' });
+  assert.equal(unread(s.home, 'orch').events.length, 4);
+});
+
+test('an interactive orchestrator is woken for urgent mail, once per piece of news', async (t) => {
+  const s = scene(t, []);
+  const lease = (more) => writeJsonAtomic(s.p.lease, { seq: 1, holder_id: 'h', kind: 'session', pid: null, pid_start: null, heartbeat_at: s.now, wake: { pane: '%1' }, ...more });
+  lease();
+  const news = (id) => appendEvent(s.home, 'fleet', { type: 'LEAD_FAILED', lead: id, payload: { class: 'auth', message: 'm' } }, { ...s.deps });
+  news('a');
+  await s.tick();
+  await s.tick(MIN);
+  assert.deepEqual(s.wakes, ['[codex-soma] a LEAD_FAILED. Call soma_inbox.']);
+  news('b');
+  await s.tick(1000);
+  assert.equal(s.wakes.length, 2);
+  news('c');
+  await s.tick(1000);
+  assert.equal(s.wakes.length, 2, 'at most every 30 s');
+  s.wakeResult = { delivered: false, why: 'not-at-the-prompt' };
+  await s.tick(30_000);
+  await s.tick(30_000);
+  assert.equal(s.wakes.length, 4, 'and tried again while the pane is busy');
+  lease({ kind: 'headless', wake: null });
+  s.wakeResult = { delivered: true };
+  await s.tick(30_000);
+  assert.equal(s.wakes.length, 4);
+});
+
+// -------------------------------------------------------------------------------------------------------------- trouble
+
+test('a broken fleet file stops everything and is reported once', async (t) => {
+  const s = scene(t, ['a']);
+  fs.writeFileSync(s.p.fleet, '{ broken');
+  for (let i = 0; i < 2; i += 1) assert.equal((await tick(s.deps)).errors.length, 1);
+  assert.deepEqual(s.launched, []);
+  assert.equal(fs.readFileSync(s.p.fleet, 'utf8'), '{ broken');
+  assert.deepEqual(s.types(), ['WATCHDOG_ERROR']);
+  assert.equal(s.toasts.length, 1);
+});
+
+test('a broken setting keeps the last good settings in force', async (t) => {
+  const s = scene(t, ['a', 'b', 'c']);
+  await s.tick();
+  s.runner('a', 101);
+  s.configure({ max_leads: 'many' });
+  const result = await tick(s.deps);
+  assert.match(result.errors[0].error, /max_leads/);
+  assert.deepEqual(s.launched, ['a', 'b']);
+});
+
+test('trouble with one lead does not reach the others', async (t) => {
+  const s = scene(t, ['bad', 'good']);
+  s.set('bad', 'completing');
+  fs.mkdirSync(s.p.lead('bad').dir, { recursive: true });
+  fs.writeFileSync(s.p.lead('bad').gate, 'not json');
+  const result = await tick(s.deps);
+  assert.deepEqual(result.errors.map(({ phase, lead }) => [phase, lead]), [['gate', 'bad']]);
+  assert.deepEqual(s.launched, ['good']);
+});
+
+test('every tick leaves a sign of life', async (t) => {
+  const s = scene(t, []);
+  await s.tick();
+  assert.equal(readJson(s.p.watchdog).beat, START);
+  await s.tick(5000);
+  assert.equal(readJson(s.p.watchdog).beat, START + 5000);
+});
+

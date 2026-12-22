@@ -236,7 +236,8 @@ test('a lead that says nothing is nudged and then parked', async () => {
 });
 
 test('the budget stops a turn, warns before, and is only announced once', async () => {
-  const lead = play([[{ file: { type: 'HARNESS', payload: { harness_id: 'H1', budget_class: 'standard' } } }, { usage: 850 }, { sleep: 300 }, { usage: 1200 }, { sleep: 5000 }, DONE]],
+  const warned = { run: 'until test -s "$TMPDIR/../mailbox.ndjson"; do sleep 0.05; done' }; // the lead goes on when it has its warning
+  const lead = play([[{ file: { type: 'HARNESS', payload: { harness_id: 'H1', budget_class: 'standard' } } }, { usage: 850 }, warned, { usage: 1200 }, { sleep: 5000 }, DONE]],
     { settings: { budgets: { standard: { tokens: 1000, requests: 0, active_minutes: 0 } } } });
   assert.equal(await lead.start(), 'parked');
   assert.equal(lead.row().reason, 'budget');

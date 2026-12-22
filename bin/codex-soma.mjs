@@ -28,6 +28,8 @@ import { discard, readTree } from '../lib/worktree.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const TESTED_CODEX = '0.174.';
+const FINISHED = ['done', 'failed', 'killed'];
+const FINISHED_SHOWN = 10;
 const env = process.env;
 const say = (text = '') => process.stdout.write(`${text}\n`);
 const warn = (text) => process.stderr.write(`${text}\n`);
@@ -255,7 +257,7 @@ async function up(args) {
   if (!version) throw new SomaError('E_CODEX', 'codex can\'t be started. "codex-soma doctor" shows what is missing');
   if (!version.startsWith(TESTED_CODEX)) warn(`warning: this is Codex ${version}, but the fleet was only tested with ${TESTED_CODEX}x`);
   const largest = Math.max(...Object.values(config.budgets).map(({ tokens }) => tokens));
-  const open = readFleet(p.home).tasks.filter(({ status }) => !['done', 'failed', 'killed'].includes(status)).length;
+  const open = readFleet(p.home).tasks.filter(({ status }) => !FINISHED.includes(status)).length;
   say(`${open} task${open === 1 ? '' : 's'} to do, at most ${config.max_leads} at a time. Each can use up to ${millions(largest)} tokens and the orchestrator ${millions(config.orch.tokens)}, so ${millions(open * largest + config.orch.tokens)} at the very most.`);
   await tmuxOf().kill('watchdog');
   const started = Date.now();
@@ -403,12 +405,11 @@ function status(args) {
   }
   const p = paths(homeOf());
   const dog = recordOf(p.watchdog);
-  const pause = now.paused ? recordOf(p.queuePaused) : null;
   const rows = [
     ['state root', p.home],
     ['watchdog', lives(dog) ? `running, last tick ${ago(dog.beat)}` : 'not running; start it with: codex-soma up'],
     ['orchestrator', now.lease ? `${now.lease.kind}, ${now.lease.stale ? 'silent since' : 'last seen'} ${ago(now.lease.heartbeat_at)}` : 'none'],
-    ['queue', now.paused ? `PAUSED${pause?.reason ? `: ${oneLine(pause.reason)}` : ''}` : 'open'],
+    ['queue', now.paused ? `PAUSED${now.pause_reason ? `: ${oneLine(now.pause_reason)}` : ''}` : 'open'],
     ['usage limit', now.frozen_until ? `no new leads until ${clock(now.frozen_until)}` : 'fine'],
     ['slots', `${now.slots.used} of ${now.slots.max}`],
   ];
@@ -417,12 +418,13 @@ function status(args) {
     say('\nNothing is queued.');
     return 0;
   }
-  const table = now.leads.map((lead) => [lead.id, lead.status, lead.harness ?? '-', `${lead.budget.pct} %`, clip(whatAbout(lead, recordOf(p.lead(lead.id).runner)), 100)]);
+  const over = now.leads.filter((lead) => FINISHED.includes(lead.status)); // the latest first
+  const table = now.leads.filter((lead) => !over.slice(FINISHED_SHOWN).includes(lead)).map((lead) => [lead.id, lead.status, lead.harness ?? '-', `${lead.budget.pct} %`, clip(whatAbout(lead, recordOf(p.lead(lead.id).runner)), 100)]);
   table.unshift(['ID', 'STATUS', 'HARNESS', 'BUDGET', '']);
   const widths = [0, 1, 2, 3].map((i) => Math.max(...table.map((row) => row[i].length)));
   say();
   for (const row of table) say(row.map((cell, i) => (i < 4 ? cell.padEnd(widths[i]) : cell)).join('  ').trimEnd());
-  if (now.finished_not_shown) say(`and ${now.finished_not_shown} older finished ones`);
+  if (over.length > FINISHED_SHOWN) say(`and ${over.length - FINISHED_SHOWN} older finished ones; codex-soma status --json has all`);
   return 0;
 }
 
@@ -500,10 +502,11 @@ async function kill(args) {
   let { status: now } = controls().kill({ lead, reason });
   if (now === 'stopping') {
     const home = homeOf();
-    const isKilled = () => readFleet(home).tasks.find(({ id }) => id === lead)?.status === 'killed';
-    if (await until(isKilled, loadConfig(home).config.stop_grace_s + 10)) now = 'killed';
+    const isOver = () => FINISHED.includes(now = getRow(readFleet(home), lead).status);
+    if (!await until(isOver, loadConfig(home).config.stop_grace_s + 10)) now = null;
   }
-  say(now === 'killed' ? `${lead} is stopped` : `${lead} was told to stop, but has not yet. Watch it with: codex-soma status`);
+  if (now === null) say(`${lead} was told to stop, but has not yet. Watch it with: codex-soma status`);
+  else say(now === 'killed' ? `${lead} is stopped` : `${lead} is ${now}; that was faster than the stop`);
   return 0;
 }
 
@@ -512,7 +515,7 @@ async function clean(args) {
   const p = paths(homeOf());
   const row = getRow(readFleet(p.home), id);
   if (!row) throw new SomaError('E_UNKNOWN_LEAD', `there is no task "${id}"`);
-  if (!['done', 'failed', 'killed'].includes(row.status)) throw new SomaError('E_BAD_STATE', `${id} is ${row.status}. Only a task that is done, failed or killed can be cleaned up`);
+  if (!FINISHED.includes(row.status)) throw new SomaError('E_BAD_STATE', `${id} is ${row.status}. Only a task that is done, failed or killed can be cleaned up`);
   if (!row.worktree) throw new SomaError('E_BAD_STATE', `${id} has no worktree`);
   await withLock(p.lead(id).runnerLock, async () => {
     await discard(readTree(p.home, id), { alsoBranch, force });

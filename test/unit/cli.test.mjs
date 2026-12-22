@@ -98,6 +98,12 @@ test('status shows the fleet at a glance, and all of it as JSON', async (t) => {
   s.set('a', { status: 'parked', reason: 'budget' });
   assert.match(await s.ok('status'), /\na +parked .*out of budget: codex-soma budget a --tokens N/);
   assert.equal(JSON.parse(await s.ok('status', '--json')).leads[0].id, 'a');
+  const many = Array.from({ length: 14 }, (_, i) => ({ id: `old-${i}`, title: 'x', repo: 'app', brief: 'x' }));
+  await s.ok('enqueue', '--file', s.file('many.json', JSON.stringify(many)));
+  for (const { id } of many) s.set(id, { status: 'done' });
+  const long = await s.ok('status');
+  assert.equal(long.split('\n').filter((line) => /^old-/.test(line)).length, 10);
+  assert.match(long, /and 4 older finished ones/);
 });
 
 test('the operator can answer, send, stop, resume, raise and pause', async (t) => {
@@ -134,6 +140,12 @@ test('kill comes back when the lead has stopped, so that a resume can follow', a
   s.set('a', { status: 'killed' });
   assert.match(await killing, /^a is stopped$/m);
   await s.ok('resume', 'a');
+
+  s.set('a', { status: 'running', launched_at: Date.now() });
+  const late = s.ok('kill', 'a');
+  await waitFor(() => fs.existsSync(s.p.lead('a').stop), { what: 'the request to stop' });
+  s.set('a', { status: 'done' });
+  assert.match(await late, /^a is done; that was faster than the stop$/m);
 });
 
 test('what would be lost or misunderstood is refused with a way out', async (t) => {

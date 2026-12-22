@@ -2,7 +2,7 @@
 
 Date: 2026-12-22, revision 5 (as built, with the operator's decisions; §8.4 lists what changed since the first version).
 Tested against `codex-cli 0.174.0`, Node 24.14, git 2.56, tmux 3.6a, macOS arm64.
-Inputs: `docs/research/codex-cli-0.174.md` (the "Codex report"), `prompts/`.
+Inputs: `docs/research/codex-cli-0.174.md` (the "Codex report") and `prompts/`. "The sibling" is claude-soma-lite, which does the same for Claude Code; §2 compares the two.
 
 **Evidence tags.** Every claim about Codex carries one of these:
 
@@ -40,7 +40,7 @@ One more rule: every probe and test has a `CODEX_HOME` of its own. The only exce
 | item | value | why |
 |---|---|---|
 | CLI | `codex-soma` (`bin/codex-soma.mjs`) | cannot be confused with the sibling's `soma` |
-| State root | `CODEX_SOMA_HOME`, default `~/.codex-soma`, must be absolute | a relative root forks state per directory |
+| State root | `CODEX_SOMA_HOME`, default `~/.codex-soma`, must be absolute | with a relative one, every folder that a command is run in would get a fleet of its own |
 | tmux | socket `codex_soma` (`CODEX_SOMA_TMUX_SOCKET` overrides); sessions `lead-<id>`, `watchdog`, `orch` | other fleets live on other sockets |
 | MCP server name | `codex_soma` | tools appear as `mcp__codex_soma__soma_*` |
 | Branch | `soma/<id>` | ticket requirement. A new task is refused if the branch exists, because claude-soma-lite uses the same prefix |
@@ -66,7 +66,7 @@ One more rule: every probe and test has a `CODEX_HOME` of its own. The only exce
 | D11 | `/tmp` writable | `/tmp` read-only, a private `TMPDIR` per lead | every fleet's tmux sockets live under `/tmp` |
 | D12 | bus mounted | bus mounted with `required=true` | a broken or slow (3 s) optional bus is skipped silently and the lead runs mute (OFFLINE) |
 | D13 | `init --register` wraps `codex mcp add` | plus the app-server's `config/batchWrite` for `env_vars` and timeouts | `codex mcp add` has no option for them (OFFLINE) |
-| D14 | O_EXCL lock; one cursor; never deliver twice | lock published with `link(2)`; one cursor per stream; at least once, with message ids | 60 of 60 contended open-then-write runs failed in the sibling (lesson 29). One cursor across streams can skip a late event (GUESS). "Never twice" loses messages when a turn crashes |
+| D14 | O_EXCL lock; one cursor; never deliver twice | lock published with `link(2)`; one cursor per stream; at least once, with message ids | a lock file that is opened first and written then is empty for a moment, and whoever waits takes it for a dead one: with that, 60 of 60 contended runs failed in the sibling. One cursor across streams can skip a late event (GUESS). "Never twice" loses messages when a turn crashes |
 | D15 | backpressure on the primary window | on both windows, 5 h and weekly | an exhausted week does not show in the 5 h window |
 | D17 | the worktree's git folder is writable | only the single files a commit needs are | with the whole folder writable, a lead could change where git finds a repository's settings. Our checks, the operator's git and codex's own `git status` would then have run the lead's programs outside the sandbox (proven in a review, 22 December) |
 | D16 | transient failures back off | also `--disable unbounded_connection_retries`; network errors retry without a limit | by default Codex had not given up after 75 s offline; with the switch it fails after 24 s and the runner decides (OFFLINE) |
@@ -151,20 +151,21 @@ flowchart TB
 | `state/fleet.json` | CLI, orch bus, runner, watchdog, under `fleet.lock` | everyone |
 | `state/orch.lease` | bus, orch-runner, under `fleet.lock` | bus, watchdog, CLI |
 | `state/queue.paused` | CLI, orch bus, runner (login failure) | watchdog |
+| `state/halted.json` | `down --all`, until the next start | runner and gate worker: whatever is just being started ends again |
 | `state/backpressure.json`, `state/watchdog.json` | watchdog | CLI, bus |
 | `state/cursors.json` | `soma_inbox`, orch-runner, digest, under a lock | same |
 | `events/<lead>.ndjson` | that lead's bus only | runner, inbox, digest |
 | `events/fleet.ndjson` | runner, watchdog, CLI, orch bus, under a lock | inbox, digest |
 | `leads/<id>/task.json`, `instructions.md` | runner, before turn 1 | bus, runner |
 | `leads/<id>/tree.json` | runner, right after making the worktree: its folders, branch and base, and the files that say where git looks | runner, gate worker, `clean` |
-| `leads/<id>/setup-files.json`, `aside/` | runner after `setup`; gate worker | gate worker, runner, `clean` (4.5) |
+| `leads/<id>/setup-files.json`, `aside/` | runner after `setup`; gate worker | whoever checks, or puts files back: gate worker, runner, `kill`, `down`, `clean`, one at a time under `gate.lock` (4.5) |
 | `leads/<id>/runner.json` | runner: own pid and start time, codex pid and start time, children, phase, turn, last event time | watchdog |
 | `leads/<id>/usage.json` | runner | watchdog, bus, CLI |
 | `leads/<id>/mailbox.ndjson`, `delivered.json` | orch bus, CLI, watchdog; claims by bus and runner, under `mailbox.lock` | bus, runner |
 | `leads/<id>/turns.jsonl`, `stderr.log` | runner | `soma_transcript`, CLI |
 | `leads/<id>/BUDGET_TRIPPED` | runner; watchdog as a backup (created with O_EXCL, and the creator writes the event) | runner, watchdog |
 | `leads/<id>/STOP` (`{by, reason, at}`) | CLI, orch bus | runner; the watchdog when no runner is left |
-| `leads/<id>/gate.json` | watchdog (starting), gate worker (running, done, error) | watchdog |
+| `leads/<id>/gate.json` | watchdog (starting), gate worker (running, stopped, done, error) | watchdog |
 | `orch/` | orch-runner: the same files as a lead, for the headless orchestrator. `runner.json` also has `owed`: news that a turn was given and did not get to the end of | bus, CLI |
 | `leads/<id>/tmp/` | the lead (its `TMPDIR`) | — |
 | `worktrees/<repo>/<id>/` | git, setup, the lead | everyone |
@@ -190,11 +191,11 @@ flowchart TB
     "babysit":  { "tokens": 2000000, "requests": 0,   "active_minutes": 0 }
   },
   "deny_read": ["~/.ssh", "~/.config", "~/**/.env*", "…"],
-  "repos": { "example": { "path": "/abs/repo", "base_branch": "main", "setup": "npm ci", "internet": false, "hosts": [], "web_search": false } }
+  "repos": { "example": { "path": "/abs/repo", "base_branch": "main", "setup": "npm ci", "env": [], "internet": false, "hosts": [], "web_search": false } }
 }
 ```
 
-`deny_read` adds to a built-in list (`lib/config.mjs`); `false` switches the list off, which is an error while any repository has internet or web search on. Per repository, `home` is "open" or "closed" and `read` adds paths for a closed lead (§7). `internet` needs `hosts`. Both `internet` and `web_search` are refused for now: one constant in `lib/config.mjs` is the single switch.
+`deny_read` adds to a built-in list (`lib/config.mjs`); `false` switches the list off, which is an error while any repository has internet or web search on. Per repository, `env` names variables of the operator that `setup`, the lead and the checks get, never values, and nothing that looks like a secret. `home` is "open" or "closed" and `read` adds paths for a closed lead (§7). `internet` needs `hosts`. Both `internet` and `web_search` are refused for now: one constant in `lib/config.mjs` is the single switch.
 
 Every wait is a key, and fractions are accepted, so tests can shrink them. A repo entry may also override `model` and `effort`.
 
@@ -243,7 +244,7 @@ codex exec [resume <thread_id>] --json --ignore-user-config --ignore-rules \
 
 ### 4.2 Statuses
 
-Slots are held by `running`, `waiting` and `completing`. A runner process exists only for the first two.
+Slots are held by `running`, `waiting` and `completing`. A runner process exists only for the first two. Finished work whose repository isn't in the settings any more holds none: nobody knows then what its check may read. It stays `completing` with the reason `unknown-repo`, a person is told once, and it is checked when the entry is back.
 
 | from | to | by | when |
 |---|---|---|---|
@@ -300,7 +301,7 @@ Steps 3 and 4 happen only before the first turn. A `setup` that the operator add
 - A turn with no event for `stall_minutes` raises STALLED once. Time the machine slept does not count, here or in the meter: the time between two looks counts for at most a minute. Nothing is stopped: it may be a long build, and the orchestrator decides.
 - The runner enforces the budget itself, with the same function as the watchdog, so a lead has a breaker even when the watchdog is down.
 - After every resume the `thread.started` id must equal the row's. `exec resume` with something that is not a UUID exits 0 and silently starts an empty thread (OFFLINE).
-- **Stopping codex:** SIGINT, up to 10 s, SIGKILL, then kill every recorded child whose pid and start time still match. The runner refreshes that list on every meter pass. What had only just started is found another way: a command has its own session, so without its codex it is an orphan that works in the worktree. Only our own user's orphans count, only from that runner's lifetime, never tmux and never a process above ours. The same search runs when a lead leaves and after a check, because a program that detached itself outlives its turn (OFFLINE). The runner also remembers that it stopped codex: after SIGINT the exit code is 1, with neither `turn.failed` nor `turn.completed` (OFFLINE).
+- **Stopping codex:** SIGINT, up to 10 s, SIGKILL, then kill every recorded child whose pid and start time still match. The runner refreshes that list on every meter pass, and keeps all that codex ever started. When a runner is in trouble itself, for example because it can't write or read any more, it stops its codex first: nobody else would count what that uses. What else is left: §7. The runner also remembers that it stopped codex: after SIGINT the exit code is 1, with neither `turn.failed` nor `turn.completed` (OFFLINE).
 - Codex runs in a session of its own. When its runner dies, it goes on until it next prints an event, and then ends with exit code 101 (OFFLINE). So the next runner stops the recorded codex, and what it started, before it resumes the thread.
 - Resuming after any of these signals in the middle of a command works; the model sees that call as aborted. Codex refuses a second process on a live thread ("already has an active writer") (both OFFLINE).
 
@@ -318,7 +319,7 @@ Steps 3 and 4 happen only before the first turn. A `setup` that the operator add
 
 The commits of a lead are those since `base_sha` that are in neither the base branch nor a remote branch. It may merge a newer base branch, and what comes with that is somebody else's: it is not held against the lead, and it is not signed again, which would make copies of it.
 
-The verify command sees what whoever takes the branch would have: what is committed, and what `setup` has made. After `setup` the names of its files are written down (`setup-files.json`). They stay, whatever is in them by then: a test database changes each time the tests run. Before the command runs, everything else in the worktree is moved to `leads/<id>/aside/`, and back afterwards. It is moved inside the sandbox, because a link that the lead has left in the way would lead out of the worktree. The list of names is written first, so after a crash the next check, the next runner or `clean` puts everything back. A check that has to stop is asked first, and does so itself. There is one worker per task at a time (`gate.lock`). When the command fails, the reason names what it ran without. `setup` is never run again: by then the scripts it calls may be the lead's.
+The verify command sees what whoever takes the branch would have: what is committed, and what `setup` has made. After `setup` its files are written down with size and time (`setup-files.json`). They stay, whatever is in them by then: a test database changes each time the tests run. The verdict counts those that changed (`setup_changed`), and the digest says so. Before the command runs, everything else in the worktree is moved to `leads/<id>/aside/`, and back afterwards. It is moved inside the sandbox, because a link that the lead has left in the way would lead out of the worktree. The list of names is written first, so after a crash whoever comes next puts everything back: the next check or runner, `kill`, `down` or `clean`. A check that has to stop is asked first, and does so itself. When it was killed, the watchdog has another worker do it before the task is said to be over (`codex-soma gate ID --put-back`), and says where the files are if that fails. Only one process at a time checks or puts back (`gate.lock`): what one has just put back, another would take for something that the check has made. When the command fails, the reason names what it ran without. `setup` is never run again: by then the scripts it calls may be the lead's.
 
 The verify command is the task's `verify_hint` (source `task`), else the last HARNESS's `verify_command` (source `lead`), else nothing (source `none`, check skipped).
 
@@ -425,12 +426,12 @@ HARNESS is refused, naming the field, when the id is unknown or disabled (H5), t
 | TELL | CLI | `text`★ | urgent, no toast |
 | SPAWNED | watchdog | `attempt` `resume` | batched |
 | SETUP_FAILED | runner | `reason`★ (branch-exists, base-missing, ref-format, sandbox, exit, timeout, dirty-tree) `files` `exit_code` `log` | urgent |
-| VERIFY | watchdog | `status`★ (pass, fail, timeout, none) `source`★ (task, lead, none) `exit_code` `secs` | batched |
+| VERIFY | watchdog | `status`★ (pass, fail, timeout, none) `source`★ (task, lead, none) `exit_code` `secs` `setup_changed` | batched |
 | GATE_FAILED | watchdog | `round`★ `final`★ `reasons`★ | urgent when `final`, else batched |
 | WRITEBACK_OK | watchdog | `target` (branch) `ref` `head` `ahead` `signed` `verify` `verify_source` | batched, with toast |
 | BUDGET | runner, watchdog, orch-runner | `pct`★ (80, 100) `by` `used` `caps`; `lead` is null for the orchestrator itself | 80 batched, 100 urgent |
 | PARKED | runner | `reason`★ `until` `question_id` | batched |
-| STALLED | runner | `kind`★ (no-report, quiet) `nudges` `minutes` | urgent |
+| STALLED | runner, watchdog | `kind`★ (no-report, quiet, unknown-repo) `nudges` `minutes` `repo` | urgent |
 | LIMITED | watchdog | `reason`★ (threshold, usage-limit) `window` `used_percent` `resets_at`★ | batched, with toast |
 | LEAD_DEAD, REVIVED | watchdog | `attempt`★ `exit_code` `signal` `tail` | batched |
 | GAVE_UP | watchdog | `attempts`★ `reason` | urgent |
@@ -483,7 +484,7 @@ One tick every `tick_ms`, single instance by lock. Every phase is fast: it reads
 | 2 | revive | `running` and `waiting` rows whose runner is gone (pid and start time) and was launched more than `launch_grace_s` ago, or ten times that while its tmux pane is alive. A runner that shows up after all was not dead: its attempt is given back |
 | 2b | orchestrator | a headless lease whose process is gone: start the orchestrator again, after 15, 60, 300 and 900 s. One that ended in good order has given its lease back |
 | 3 | budget | backup for the runner: caps reached and no BUDGET_TRIPPED yet → create it |
-| 4 | gate | `completing` rows: start a gate worker, or act on its result (4.5) |
+| 4 | gate | `completing` rows: start a gate worker, or act on its result (4.5). On STOP: ask the worker to stop, end what is left, have files put back, then `killed` |
 | 5 | unpark | see below |
 | 6 | limits | freeze or thaw admission |
 | 7 | admit | one row per tick if not paused, not frozen, a slot is free and the stagger has passed. A row whose base branch is `soma/<id>` of another task waits until that task is `done`. If that one fails or is killed meanwhile, the digest puts the waiting row under "Needs you". A row that was queued after that starts at once |
@@ -574,7 +575,9 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 6. Because codex says nothing about a rule it ignores, the effect is tried: before each lead starts, and before each turn of the orchestrator, inside `codex sandbox` with the profile it will have, the denied paths, a marker file that always exists, and for a closed lead the fleet's state and the shared temp folders. If one of them opens, or if git can't read its settings, nothing starts. `doctor` does the same.
 7. Our own checks run with the lead's limits and never with a network.
 
-**Leftover processes.** After a crash, and when a lead leaves, programs without a parent that work in its worktree are ended. Never an app bundle, never tmux, never anything above ourselves, and only what was started while that runner lived. The lead's log names pid, program and folder of each.
+**Leftover processes.** A lead can end in many ways: done, failed, killed, given up, with its check or with the whole fleet. One routine ends what is left each time (`lib/leftovers.mjs`). It takes what the records name, `runner.json` and `gate.json`, and what works in the lead's worktree or temp folder without a parent, because nobody may have written that down: a command has a session of its own, so without its codex it is an orphan there (OFFLINE). It looks again until there is nothing more. When it could not look, nobody says that the lead has stopped. It needs neither the list of tasks nor the settings, so `down --all` works when those are damaged.
+
+It never ends an app bundle, tmux, screen, zellij, another user's process or anything above ourselves, and spares what was started after the lead's time, which may be the operator's. The lead's log names pid, program and folder of each. A program that moves away and loses its parent between two looks of the runner isn't found.
 
 **Residual risks**
 
@@ -606,7 +609,7 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 Row   = { id, title, repo, brief, verify_hint, base_branch, source, budget_class, caps: {tokens, requests, active_minutes} | null,
           status, reason, resume, parked_until, harness, verify_command, thread_id, worktree, branch, base_sha, setup_done,
           attempts, not_before, nudges, launched_at, question: {id, text, asked_at} | null, gate_rounds,
-          gate_result: {round, pass, reasons, verify: {status, source, exit_code, secs}, facts, verify_files, at} | null,
+          gate_result: {round, pass, reasons, verify: {status, source, exit_code, secs, setup_changed?}, facts, verify_files, at} | null,
           created, updated, started_at, finished_at }
 Event = { id, ts, type, lead: string | null, payload }
 Msg   = { id, ts, kind: "answer" | "message" | "budget" | "gate", text, question_id, from }
@@ -620,10 +623,10 @@ Facts = { head, ahead, dirty: string[], signed, trailers: string[] }
 | module | exports | errors and rules |
 |---|---|---|
 | paths | `resolveHome(env)`, `paths(home)`, `ensureTree(home)`, `isValidId(s)`, `SomaError` | field names as in `lib/paths.mjs`; add `setupLog(id)`, `lead(id).gate` and `orch` (the folder `<root>/orch`, same field names as a lead). `E_HOME_RELATIVE`, `E_BAD_ID`. Ids match `^[a-z][a-z0-9-]{0,63}$` and are not `orch`, `watchdog` or `fleet` |
-| config | `DEFAULTS`, `loadConfig(home) → {config, warnings}` | missing file → defaults; `E_CONFIG_JSON`; `E_CONFIG_INVALID` names the key. Enforces `ask_wait_s <= 25`, no all-off budget class, absolute repo paths, `setup` a string |
+| config | `DEFAULTS`, `loadConfig(home) → {config, warnings}`, `settingsOf(home)` (the defaults when the file is damaged, for all that stops or tidies up), `variablesIn(config) → names` | missing file → defaults; `E_CONFIG_JSON`; `E_CONFIG_INVALID` names the key. Enforces `ask_wait_s <= 25`, no all-off budget class, absolute repo paths, `setup` a string, `env` a list of names without secrets or our own |
 | fsutil | `readJson(file, {missing})`, `writeJsonAtomic(file, value)`, `withLock(file, fn, {timeoutMs, deps})`, `appendNdjson(file, obj)`, `readNdjson(file, {fromOffset}) → {records, nextOffset, skipped}` | `E_CORRUPT` for bad JSON, never "empty"; `E_LOCK_TIMEOUT`. Lock published with `link(2)`; taken over only when the recorded pid is dead or its start time differs; an unreadable lock is never stolen. A torn last line is left for the next read |
 | events | `EVENT_TYPES`, `isUrgent(event)`, `wantsToast(event)`, `appendEvent(home, stream, {type, lead, payload}, deps) → Event`, `readStream(home, stream, {sinceId})`, `unread(home, consumer, {limit}) → {events, cursors, remaining}`, `commitCursors(home, consumer, cursors)`, `clampPayload(type, payload) → {payload, clamped}` | `E_EVENT_TYPE`, `E_EVENT_PAYLOAD`. Id `<13-digit ms>-<4-digit seq>-<pid36>`, minted under the stream lock and greater than that stream's last id. One cursor per stream; it moves only to the last event returned |
-| fleet | `readFleet(home)`, `updateFleet(home, fn) → {fleet, result}`, `validateTask(input, config) → {ok, row}` or `{ok:false, reason}`, `enqueue(fleet, inputs, config, now) → {added, skipped}`, `transition(row, to, {reason, now, patch})`, `slotsUsed(fleet)`, `tryAcquireSlot(fleet, id, config)`, `nextQueued(fleet)`, `waitsFor(fleet, row) → {id, status, stuck}` or null | `E_TRANSITION` for any edge not in 4.2. Reasons: `invalid-id`, `duplicate`, `unknown-repo`, `brief-too-long` (16 KiB), `bad-budget-class`. `nextQueued` returns `resume` rows first, and leaves out a row whose base is the branch of another task that isn't done (`waitsFor`). No write when nothing changed |
+| fleet | `readFleet(home)`, `updateFleet(home, fn) → {fleet, result}`, `validateTask(input, config) → {ok, row}` or `{ok:false, reason}`, `enqueue(fleet, inputs, config, now) → {added, skipped}`, `transition(row, to, {reason, now, patch})`, `slotsUsed(fleet)`, `tryAcquireSlot(fleet, id, config)`, `nextQueued(fleet)`, `waitsFor(fleet, row) → {id, status, stuck}` or null, `holdsSlot(row)`, `NO_REPO` | `E_TRANSITION` for any edge not in 4.2. Reasons: `invalid-id`, `duplicate`, `unknown-repo`, `brief-too-long` (16 KiB), `bad-budget-class`. `nextQueued` returns `resume` rows first, and leaves out a row whose base is the branch of another task that isn't done (`waitsFor`). No write when nothing changed |
 | backlog | `parseBacklog(markdown, {repo}) → {tasks, errors: [{line, message}]}` | `- [ ] id: title`, indented lines are the brief, an optional `verify:` line becomes `verify_hint`; `[x]` items are skipped |
 | lease | `readLease(home)`, `acquire(home, holder, {force, deps})`, `heartbeat(home, holder_id, deps)`, `release(home, holder_id)`, `isStale(lease, deps)` | `acquire` returns `{ok, lease, stolen_from}` or `{ok:false, holder}`; the others throw `E_NOT_HOLDER` |
 | harness | `loadRegistry()`, `resolveHarness(idOrName)`, `validateHarness(payload, {previous}) → {ok, harness}` or `{ok:false, error}`, `budgetFor(row, config) → {class, tokens, requests, active_minutes, source}`, `mostTokens(row, config)`, `raiseBudget(row, given, config)` | reads `prompts/harnesses.json`; `enabled: false` is refused. `budgetFor` applies `row.caps`. `mostTokens` is the most that a task can use, whatever class its lead chooses |
@@ -635,12 +638,13 @@ Facts = { head, ahead, dirty: string[], signed, trailers: string[] }
 
 | module | exports | errors and rules |
 |---|---|---|
-| codex | `tomlString(s)`, `tomlValue(v)`, `isThreadId(id)`, `leadArgv({threadId, prompt, model, effort, profile, webSearch, shell, tmp, instructions, bus: {node, script, env}})`, `orchArgv(…)`, `leadEnv(env, {tmp})`, `plain(text)`, `parseEvent(line)`, `renderEvent(event)`, `classifyFailure({exitCode, signal, failedMessage, stderr, sawThread, rate, now, fallbackMs}) → {class, message, until?}` or null, `run(file, args, {cwd, env, timeoutMs, group, logFd, signal}) → {code, signal, stdout, stderr, timedOut, aborted}`, `runCodex({argv, env, cwd, turnsFile, stderrFile, onEvent, graceMs, deps}) → {pid, done, stop(reason)}`, `descendants(pid, deps)`, `familyOf(root, known, deps)`, `orphansIn(places, {since, until}, deps)`, `sweep(recorded, deps)`, `endLeftovers({known, places, since, until}, deps) → [{pid, program, cwd}]` | `E_THREAD_ID` for a stored id that is not a UUID. `tomlString` is `JSON.stringify` plus escapes for DEL and lone surrogates. `run` never rejects; `code` is null when the command did not end by itself. `stop()` follows 4.4. No bypass flag can be produced |
+| codex | `tomlString(s)`, `tomlValue(v)`, `isThreadId(id)`, `leadArgv({threadId, prompt, model, effort, profile, webSearch, shell, tmp, instructions, bus: {node, script, env}})`, `orchArgv(…)`, `leadEnv(env, {tmp})`, `pick(env, names)`, `plain(text)`, `parseEvent(line)`, `renderEvent(event)`, `classifyFailure({exitCode, signal, failedMessage, stderr, sawThread, rate, now, fallbackMs}) → {class, message, until?}` or null, `run(file, args, {cwd, env, timeoutMs, group, logFd, signal}) → {code, signal, stdout, stderr, timedOut, aborted}`, `runCodex({argv, env, cwd, turnsFile, stderrFile, onEvent, onEnded, graceMs, deps}) → {pid, done, stop(reason)}`, `descendants(pid, deps)`, `familyOf(root, known, deps)`, `orphansIn(places, {since, until}, deps)`, `sweep(recorded, deps)`, `endLeftovers({known, places, since, until}, deps) → [{pid, program, cwd}]` | `E_THREAD_ID` for a stored id that is not a UUID. `tomlString` is `JSON.stringify` plus escapes for DEL and lone surrogates. `run` never rejects; `code` is null when the command did not end by itself. `stop()` follows 4.4. When a line of codex can't be written down or acted on, codex is stopped, and `done` has the error as `trouble`. No bypass flag can be produced |
 | sandbox | `limitsOf(home, config, repo, {env, common}) → Limits`, `profileOf(limits, {writable, locked, readOnly})` (pure), `toolFolders(PATH, home)`, `runSandboxed(argv, {dir, tmp, env, limits, writable, locked, readOnly, more, timeoutMs, signal})`, `stillReadable(limits, {dir, tmp, env, writable, locked}) → paths`, `mustHold(limits, …)` (rejects), `errorIn(stderr)` | `Limits = {closed, denied, git, readable, hosts, webSearch, unnamed, shell, shut}`: `shell` goes into the environment of the lead's commands, `shut` are the folders that were taken off the `PATH`. `E_SANDBOX` when the sandbox didn't come to an end of its own, `E_PROFILE` for a network that is not allowed |
 | worktree | `prepare({repo, repoKey, id, base, home, begun, onBegin}) → Tree`, `recordTree(home, id, tree)`, `readTree(home, id)`, `restoreGitFolder(tree) → names`, `writableRoots(tree)`, `lockedFiles(tree)`, `dirtyFiles(tree, {tmp, env, limits} or {untouched: true})`, `runSetup({tree, command, log, timeoutMs, env, signal}) → {ok}` or `{ok:false, reason, files, exit_code}`, `branchFacts(tree, {tmp, env, limits}) → Facts`, `signCommits(tree, head, {tmp, env, limits}) → head`, `inCommit(tree, commit) → {files, dirs}`, `discard(tree, {alsoBranch, force, sandbox, ours, ignored, precious}) → names` | `Tree = {dir, branch, base, base_sha, gitdir, common, dotgit, files}`. `E_NOT_A_REPO`, `E_BRANCH_EXISTS`, `E_REF_FORMAT`, `E_BASE_MISSING`, `E_DIR_EXISTS`, `E_GIT`, `E_TREE`, `E_BRANCH_FORGED`, `E_UNSAVED` (lists what `discard` would delete for good), `E_SIGN`. Under a per-repo lock; no fetch in P0. After a lead has worked, nothing here asks the worktree where git's folders are, and git looks at its files only inside the sandbox. `Facts` also has `fork` (where the lead's own commits begin), `on_branch`, `plain`, `wants_signature` and `sign_error` |
-| aside | `recordSetup(tree, file)`, `ignoredFiles(tree, {record, commit, dirty}) → names`, `putAside(tree, {record, aside, commit, sandbox}) → names`, `putBack(tree, {aside, sandbox})` | only what is in `commit` and what setup has made stays. `E_ASIDE` names the folder where files are that could not be put back |
+| aside | `recordSetup(tree, file)`, `ignoredFiles(tree, {record, commit, dirty}) → names`, `changedSince(tree, record) → number`, `putAside(tree, {record, aside, commit, sandbox}) → names`, `putBack(tree, {aside, sandbox})`, `isAside(files)`, `giveBack({home, id, env}, deps)` | only what is in `commit` and what setup has made stays. `giveBack` is `putBack` for whoever comes after a check that was killed: under `gate.lock`, and without any settings of the repository. `E_ASIDE` names the folder where files are that could not be put back |
+| leftovers | `endAll(files, {say, until}, deps) → {ended, left, unsure}`, `recordOf(file)`, `lineAbout(process)`, `logTo(file)` | the one clean-up of §7. `files` is `paths(home).lead(id)` or `.orch`. `left` is what is still there, `unsure` why nobody could look |
 | verify | `resolveVerify(row) → {command, source}`, `runVerify({dir, command, tmp, timeoutMs, env, limits, signal, deps}) → {status, exit_code, secs, tail}`, `judgeGate({branch, facts, verify, missing, config, ignore}) → {pass, reasons}` (pure), `isAbout(row, gate)`, `runGate({home, id, env, signal, deps})` (the worker) | status is `pass`, `fail`, `timeout` or `none`. All reasons together fit into one mailbox message. One worker per task at a time (`gate.lock`); one that is stopped puts back what it had moved, and its try is not counted |
-| tmux | `serviceEnv(env, {home, socket})`, `createTmux({socket or socketPath, run}) → {list(), kill(name), newSession({name, cwd, env, argv, log}), sendLine(pane, text), paneTty(pane), screen(pane), capture(name, lines), attachArgv(name)}` | never the default socket. `list()` returns `null` when unreadable, which is not "empty". Exact `=name` targets; text and Enter are separate calls; read everything back |
+| tmux | `serviceEnv(env, {home, socket, names})`, `createTmux({socket or socketPath, run}) → {list(), kill(name), newSession({name, cwd, env, argv, log}), sendLine(pane, text), paneTty(pane), screen(pane), capture(name, lines), attachArgv(name)}` | never the default socket. `list()` returns `null` when unreadable, which is not "empty". Exact `=name` targets; text and Enter are separate calls; read everything back |
 | agent | `BUS`, `agentDeps`, `createOnce(file, value)`, `stopReason(file)`, `Agent`, `alone(make, {files, deps})` | what the two runners share: one codex thread, run turn by turn, watched, metered and stopped |
 | runner | `decideAfterTurn({row, turn, events, question, pending, flags, config}) → {action, …}`, `renderInstructions(template, facts)`, `taskPrompt(task)`, `resumePrompt({why, messages})`, `runLead({home, id, env, deps})` | `decideAfterTurn` is pure, with a test per row of 4.4 and 4.6. `runLead` rejects only when the runner itself is in trouble, and the watchdog then revives |
 | orch-runner | `shouldWake(events, config) → boolean`, `orchPrompt(events)`, `runOrch({home, env, deps, fresh, force})` | wakes on urgent events that `orch_wake_on` allows, never on trouble of its own |
@@ -652,8 +656,8 @@ What the CLI and the orchestrator can do to the fleet is one set of functions, `
 
 ### 8.3 CLI
 
-`init [--register]`, `doctor`, `up`, `down [--all]`, `orch "<instruction>" [--new] [--force]`, `orch --stop`, `tell`, `enqueue --file tasks.json`, `enqueue --markdown backlog.md --repo KEY`, `status [--json]`, `digest [--write]`, `events [--lines N] [--follow]`, `answer`, `send`, `kill`, `resume`, `budget ID [--tokens N] [--requests N] [--active-minutes N]`, `queue [status|pause|resume]`, `peek ID [--lines N]`, `attach`, `clean ID [--branch] [--force]`; internal: `runner ID`, `gate ID`, `watchdog [--once]`, `orch-runner [--new] [--force]`.
-Exit codes: 0 ok, 1 usage, 2 this machine cannot run it, 3 refused because of fleet state. `up` first prints the worst case: for every unfinished task the most that it can use, with raised caps and its own class, plus the orchestrator. `kill` returns when the lead has stopped. `clean` refuses when files are not committed, or commits not in the base branch with `--branch`. Files that git ignores and `setup` hasn't made count as well when the task failed or was killed; when it is done, they are only named.
+`init [--register]`, `doctor`, `up`, `down [--all]`, `orch "<instruction>" [--new] [--force]`, `orch --stop`, `tell`, `enqueue --file tasks.json`, `enqueue --markdown backlog.md --repo KEY`, `status [--json]`, `digest [--write]`, `events [--lines N] [--follow]`, `answer`, `send`, `kill`, `resume`, `budget ID [--tokens N] [--requests N] [--active-minutes N]`, `queue [status|pause|resume]`, `peek ID [--lines N]`, `attach`, `clean ID [--branch] [--force]`; internal: `runner ID`, `gate ID [--put-back]`, `watchdog [--once]`, `orch-runner [--new] [--force]`.
+Exit codes: 0 ok, 1 usage, 2 this machine cannot run it, 3 refused because of fleet state. `up` first prints the worst case: for every unfinished task the most that it can use, with raised caps and its own class, plus the orchestrator. `kill` returns when the lead has stopped, and names what it could not end. For a finished task it ends what is still running of it, or says that it is over. `clean` refuses when files are not committed, or commits not in the base branch with `--branch`. Files that git ignores and `setup` hasn't made count as well when the task failed or was killed; when it is done, they are only named.
 
 ### 8.4 Changed since the first version of this plan (6a26beb)
 

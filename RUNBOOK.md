@@ -45,9 +45,8 @@ you about the rest. Give it more instructions at any time: `codex-soma tell "Pre
 | brief | everything the lead has to know. It gets this text and the repository, not your backlog or your notes |
 | `verify:` | one command that fails while the task isn't done. It runs without network, even if the repository has internet on, and sees only what is committed and what your `setup` command has made. So it has to build whatever it needs. Without it the lead proposes one, and the digest says so |
 
-`setup`, the lead and the check get a small environment of their own: `PATH`, `HOME`, the language and a few more, and
-`setup` also your ssh agent. Nothing else that you have exported reaches them, such as `JAVA_HOME` or a token. Set what is
-needed in the command itself, `verify: JAVA_HOME=/opt/jdk ./gradlew test`, and tell the lead in the brief.
+Variables that you have exported, such as `JAVA_HOME`, don't reach `setup`, the lead or the check unless you name them in the
+settings: see [Environment variables](#environment-variables).
 
 Finished items (`- [x]`) are skipped. A JSON file can say more. This task builds on the branch of another one:
 
@@ -70,9 +69,15 @@ have to merge two that conflict. A lead can read the branches of the others, but
 
 **When is a task done?** When the lead says so and all of this holds: there is a commit on its branch, the worktree is
 clean, no commit message has a co-author or "Generated with" line, and the verify command passes. If something is missing,
-the lead gets one more round with the exact reasons. Files that the check ran
-without, because git ignores them and nobody else would have them, are among those. If you do want such lines in commit messages, set
+the lead gets one more round with the exact reasons. If you do want such lines in commit messages, set
 `"forbid_trailers": false`.
+
+**What does the check see?** What is committed, and what `setup` has made. Everything else in the worktree, such as builds and
+files that git ignores, is moved aside while it runs and put back afterwards; if it fails, the reasons name those files. What
+`setup` has made is used as it is by then, because tests may write to a database, for example. The digest says how many of
+these files had changed.
+
+So **commit what you want to keep.** If the result of a task is a file that git ignores, say in the brief where to commit it.
 
 If your git signs commits (`commit.gpgsign`), the commits of a lead are signed after these checks, with your key and
 nothing else changed. A lead can't read that key. If signing fails, for example because the key asks for a password, the
@@ -84,6 +89,9 @@ task is done all the same, and the digest, `status` and the notification say "NO
 
 | status | what happened | what to do |
 |---|---|---|
+| `queued`, waits for … | It builds on the branch of another task that isn't done yet | Nothing. It starts when the other one is done |
+| `queued`, waits for …, which failed or was killed | The other one ended while this one was waiting | `codex-soma resume` the other one: this one starts when that is done. Or `kill` this one and queue it again under a new id: then it starts from the branch as it is |
+| `completing`, can't be checked: … | Its repository is no longer in the settings, and they say what a check may read | Put the entry back. The checks then run by themselves |
 | `waiting`, asks: … | The lead has a question. After 30 minutes it gives its slot back and shows as `parked` | `codex-soma answer ID "…"`. It goes on by itself |
 | `parked`, out of budget | It reached a cap | `codex-soma budget ID --tokens N`, where N is the new cap, not the increase. It goes on by itself. Or `kill` it |
 | `parked`, says nothing | It ended several turns without a report | `codex-soma peek ID`, then `codex-soma send ID "…"`. It goes on by itself |
@@ -107,8 +115,10 @@ Files are relative to `~/.codex-soma`. `resume` always continues the same conver
 also answers a question that is still open.
 
 To steer a lead that is working: `codex-soma send ID "…"`. It hears you with its next report or its next turn, not in the
-middle of a command. If the message comes while its finished work is being checked, it goes back to work. To stop it:
-`codex-soma kill ID "why"`. Its branch and worktree stay.
+middle of a command. If the message comes while its finished work is being checked, it goes back to work.
+
+To stop it: `codex-soma kill ID "why"`. Its branch and worktree stay. When it says "stopped", nothing of the lead is running
+any more; otherwise it names what it couldn't end. For a task that is over already, it ends whatever is still running of it.
 
 A text that starts with a dash needs `--` before it: `codex-soma answer ID -- "-1 is fine"`.
 
@@ -124,7 +134,7 @@ git -C /Users/me/app diff main...soma/export-csv
 Always look at it from your own checkout, as above. A worktree belongs to its lead as long as the lead isn't finished. Don't
 run git, an editor or anything else in there: those are the lead's files, and your programs aren't in its sandbox. When a
 lead stops, background programs that were started in its worktree are ended, because nobody else would ever do it. Apps are
-spared, and `logs/<id>.log` names every program that was ended.
+spared, and so are tmux, screen and zellij. `logs/<id>.log` names every program that was ended.
 
 If the base branch moves on while a lead works, that is fine. You can have it merge: `codex-soma send ID "Merge main into
 your branch and solve the conflicts"`. The checks look only at the lead's own commits.
@@ -136,9 +146,11 @@ codex-soma clean export-csv --branch
 ```
 
 This removes the worktree and the branch. If there are files that aren't committed, or commits that aren't in the base
-branch, it lists them and changes nothing; `--force` deletes them anyway. Files that git ignores, such as builds, go with the
-worktree when the task is done, and `clean` names them. When it failed or was killed they may be all there is, so they are
-listed like the others, except for what `setup` has made.
+branch, it lists them and changes nothing; `--force` deletes them anyway.
+
+Files that git ignores, such as builds, go with the worktree when the task is done, and `clean` only names them: the results
+of a task that is done have to be committed. When it failed or was killed they may be all there is, so they are listed like
+the others, except for what `setup` has made.
 
 Without `--branch` the branch stays. Please don't use `git worktree remove` for this, because it runs git inside the
 worktree. A failed or killed task can't be resumed after `clean`.
@@ -148,7 +160,8 @@ worktree. A failed or killed task can't be resumed after `clean`.
 | situation | what happens |
 |---|---|
 | `down`, later `up` | The watchdog catches up on whatever the leads did meanwhile |
-| `down --all`, later `up` | Every lead continues its conversation. Start the orchestrator again with `codex-soma orch` |
+| `down --all`, later `up` | Every lead continues its conversation, and a `setup` command or a check that was cut short runs again. Start the orchestrator again with `codex-soma orch` |
+| the settings or `state/fleet.json` are damaged | `down --all` stops everything all the same, because it goes by what is running. `kill` needs the list of tasks, but no settings |
 | reboot or crash | Nothing starts by itself: run `up`. Every lead continues, and so does the headless orchestrator if it was running |
 | the Mac sleeps | Everything pauses and goes on when it wakes. The time isn't counted against any budget. For a long run keep it awake: `caffeinate -i` in another terminal |
 
@@ -208,11 +221,34 @@ their defaults, are in [docs/plan.md](docs/plan.md) §3.
 
 No new lead starts while 95 % of the account's five-hour or weekly limit is used.
 
+### Environment variables
+
+| | what they get from your environment |
+|---|---|
+| leads and checks | `HOME`, `PATH`, `SHELL`, `USER`, `LOGNAME`, `LANG`, `TERM`, `CODEX_HOME`. `TMPDIR` is a folder of their own |
+| `setup` | the same, your own `TMPDIR`, and your ssh agent (`SSH_AUTH_SOCK`): it is your command, and may have to fetch something from a private repository |
+
+Nothing else that you have exported reaches them. What your build needs besides, name in `env`, and all three get it:
+
+```json
+"app": { "path": "/Users/me/app", "env": ["JAVA_HOME", "ANDROID_HOME"] }
+```
+
+- These are names only. The values come from the shell in which you run `codex-soma up`, so after a change run `down` and
+  `up` again. `up` and `doctor` say when one of them isn't set.
+- Names that look like a secret are refused, with `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `CREDENTIAL` in them: what a lead
+  knows goes to the model provider.
+- With a closed home, the folder behind such a variable has to be in `read` as well.
+
+Programs that use Hugging Face find your models, but no login. The file with the login is closed, and `HF_TOKEN_PATH` points
+to one that doesn't exist, because the library gives up on a file that it can't open.
+
 ### What leads can't read
 
 There is a built-in list: ssh, gpg and cloud keys, `~/.config` (except git's settings), `~/.npmrc`, `~/.netrc`, the logins
-of Codex, Claude and some other AI and build tools, browser data, shell histories, and the `.env` files of other projects.
-`lib/config.mjs` has all of it. **It only knows the usual places.** Add your own, as paths or patterns:
+of Codex, Claude and some other AI, build and database tools, the data of browsers, Slack and VS Code, shell histories, and
+the `.env` files of other projects. `lib/config.mjs` has all of it. **It only knows the usual places.** Add your own, as paths
+or patterns:
 
 ```json
 "deny_read": ["~/work/contracts", "~/**/*.pem"]
@@ -221,6 +257,8 @@ of Codex, Claude and some other AI and build tools, browser data, shell historie
 - If an entry is a link, the place it leads to is closed as well.
 - A pattern also closes files in the leads' own worktrees, for example `~/**/.env`.
 - Programs in a closed folder can't be used either. They are taken off the leads' `PATH`, and `doctor` names the folder.
+- `~/.yarnrc.yml` is not on the list. It can hold a login, but yarn does nothing at all when it can't open that file. If yours
+  has one and your leads don't need yarn, add it.
 - `"deny_read": false` switches the list off, and then leads can read whatever you can.
 
 The list is tried before every lead, before every turn of the orchestrator, and by `codex-soma doctor`: each path on it, the

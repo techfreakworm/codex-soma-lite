@@ -78,14 +78,17 @@ Its shell commands run in Codex's own sandbox:
 - Its commits go into your repository. Packed history is locked there, but a lead gone wrong could delete objects that git
   hasn't packed yet. Your latest commits are only safe once they are also somewhere else, as always.
 - It can't read the usual places of keys and logins: `~/.ssh`, `~/.aws`, `~/.config`, `~/.codex`, browser data, the `.env`
-  files of other projects and more. That list only has places that are known, so add your own. Before a lead starts,
-  codex-soma tries whether they really can't be opened.
+  files of other projects and more. That list only has places that are known, so add your own. One known place is missing
+  on purpose: `~/.yarnrc.yml`, because yarn does nothing at all when it can't open that file. If you keep a login there,
+  close it yourself. Before a lead starts, codex-soma tries whether the places really can't be opened.
 - It **can read** all your other files, and what it reads goes to the model provider. If you have secrets in places that the
   list doesn't know, use `"home": "closed"` for the repository. Then a lead reads only its own files and tools.
 - It has no network and no web search. Both are prepared but still locked: it isn't proven yet that a lead can't get at
   passwords in the macOS keychain, and with a way out it could give them away. The RUNBOOK says what it will look like.
 - It can't push. Its commits are signed with your key only after your checks have passed.
 - Your `setup` command runs outside the sandbox, before the lead's first turn. Only you can set it.
+- Of your environment variables, `setup`, the leads and the checks get `PATH`, `HOME` and a few more, and no others: no
+  exported secret, but no `JAVA_HOME` either. Name what your build needs in `env`, as the RUNBOOK shows.
 
 [docs/plan.md](docs/plan.md) §7 has the full list, with the evidence for each point.
 

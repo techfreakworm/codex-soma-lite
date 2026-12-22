@@ -193,6 +193,16 @@ test('a link does not get around these rules', () => {
   assert.match(refusal(app({ home: 'closed', read: [link('keys', join(process.env.HOME, '.ssh'))] })), /"~\/\.ssh" is closed to every lead/);
 });
 
+test('what deny_read closes, read cannot open, not even through a link', () => {
+  const key = join(process.env.HOME, '.ssh/ci');
+  mkdirSync(key, { recursive: true });
+  const link = join(mkdtempSync(join(world.tmp, 'links-')), 'ci');
+  symlinkSync(key, link);
+  const { config, warnings } = loadConfig(homeWith(app({ home: 'closed', read: ['~/.ssh/ci', '~/data', link, '~/code/app/.env'] })));
+  assert.deepEqual(config.repos.app.read, ['~/data'], 'for codex the longer path would win');
+  assert.equal(warnings.length, 3);
+});
+
 test('an entry in read that does nothing is pointed out', () => {
   const warned = (more) => loadConfig(homeWith({ ...app({ home: 'closed', ...more }), deny_read: ['/srv/keys'] })).warnings;
   assert.match(warned({ read: ['~/data', '~/.ssh/config'] }).join(), /^"repos\.app\.read" in codex-soma\.json names "~\/\.ssh\/config", but "~\/\.ssh" is closed to every lead \(deny_read\)$/);

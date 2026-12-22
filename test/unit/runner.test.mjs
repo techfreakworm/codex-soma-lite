@@ -148,7 +148,8 @@ emit({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens:
 `);
 fs.writeFileSync(path.join(world.bin, 'codex'), `#!/bin/sh\nexec ${process.execPath} ${path.join(world.bin, 'codex.mjs')} "$@"\n`, { mode: 0o755 });
 
-const FAST = { meter_interval_s: 0.05, mailbox_poll_ms: 20, stop_grace_s: 1, retry_delays_s: [0.02, 0.02], blocked_slot_minutes: 5, usage_limit_fallback_s: 60 };
+// This codex has no sandbox, so nothing can be denied; test/unit/sandbox.test.mjs and the contract tests are about that.
+const FAST = { deny_read: false, meter_interval_s: 0.05, mailbox_poll_ms: 20, stop_grace_s: 1, retry_delays_s: [0.02, 0.02], blocked_slot_minutes: 5, usage_limit_fallback_s: 60 };
 const DONE = { file: { type: 'COMPLETED', payload: { summary: 's' } } };
 const ASK = { file: { type: 'NEEDS_INPUT', payload: { question_id: 'q1', question: 'Which?' } } };
 let made = 0;
@@ -336,6 +337,14 @@ test('setup runs once, before the lead, and its failure is final', async () => {
   assert.equal(taken.row().branch, null, 'that branch is not ours');
 });
 
+test('a lead does not start when its codex would let it read the keys', async () => {
+  const lead = play([[DONE]], { settings: { deny_read: [] } }); // the built-in list, with a codex that can't even be asked
+  assert.equal(await lead.start(), 'failed');
+  const [[type, { reason, message }]] = lead.fleetEvents();
+  assert.deepEqual([type, reason], ['SETUP_FAILED', 'sandbox'], message);
+  assert.equal(lead.row().status, 'failed');
+});
+
 test('a runner that died while it made the worktree does not block the next one', async () => {
   const lead = play([[DONE]]);
   lead.repo.git('branch', `soma/${lead.id}`);
@@ -377,7 +386,7 @@ test('whatever a turn did to the git folder, the next one does not find it', asy
   assert.equal(await lead.start(), 'completing');
   assert.equal(lead.calls(), 2);
   assert.match(lead.printed.join('\n'), /put back in the git folder: commondir/);
-  const roots = lead.call(1).argv.find((arg) => arg.startsWith('sandbox_workspace_write.writable_roots='));
+  const roots = lead.call(1).argv.find((arg) => arg.startsWith('permissions.soma='));
   assert.ok(roots.includes(path.join(fs.realpathSync(lead.repo.dir), '.git/objects')) && !roots.includes('nowhere'), 'the sandbox is built from the record');
 });
 

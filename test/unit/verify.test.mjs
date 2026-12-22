@@ -33,7 +33,7 @@ test('verify runs in the sandbox profile without /tmp, and reports how the comma
   assert.deepEqual({ ...good, secs: 0 }, { status: 'pass', exit_code: 0, secs: 0, tail: "it's fine\nwarned" });
   const call = lastCall();
   delete process.env.SECRET;
-  assert.deepEqual(call.args, ['sandbox', '-P', 'somaverify', '-c', 'permissions.somaverify={extends=":workspace",filesystem={":slash_tmp"="read"}}', '-C', world.dir]);
+  assert.deepEqual(call.args, ['sandbox', '-P', 'soma', '-c', 'permissions.soma={extends=":workspace",filesystem={":slash_tmp"="read"}}', '-C', world.dir]);
   assert.equal(call.tmp, at.tmp);
   assert.equal(call.secret, null);
   const bad = await runVerify({ ...at, command: 'seq 1 5000; exit 7' });
@@ -103,7 +103,7 @@ async function completing({ verify_hint = null, sign = false } = {}) {
   made += 1;
   const id = `gate-${made}`;
   const repo = createRepo(world, { name: `gate-repo${made}`, sign });
-  const settings = readJson(paths(world.home).config, { missing: { repos: {} } });
+  const settings = readJson(paths(world.home).config, { missing: { deny_read: false, repos: {} } });
   settings.repos[`app${made}`] = { path: repo.dir };
   writeJsonAtomic(paths(world.home).config, settings);
   const tree = await prepare({ repo: repo.dir, repoKey: `app${made}`, id, base: 'main', home: world.home });

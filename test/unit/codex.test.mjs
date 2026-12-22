@@ -43,15 +43,27 @@ test('a lead starts with the launch line of the plan', () => {
     'exec', '--json', '--ignore-user-config', '--ignore-rules',
     '--disable', 'apps', '--disable', 'plugins', '--disable', 'goals', '--disable', 'image_generation',
     '--disable', 'sleep_tool', '--disable', 'unbounded_connection_retries',
-    '-m', 'gpt-6-luna', '-c', 'model_reasoning_effort="low"', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"',
+    '-m', 'gpt-6-luna', '-c', 'model_reasoning_effort="low"', '-c', 'approval_policy="never"',
     '-c', 'allow_login_shell=false', '-c', 'agents.enabled=false', '-c', 'web_search="disabled"', '-c', 'skills.include_instructions=false',
     '-c', 'features.code_mode.direct_only_tool_namespaces=["mcp__codex_soma"]', '-c', 'tools.experimental_request_user_input.enabled=false',
     '-c', 'mcp_servers.codex_soma={command="/n/node",args=["/p/bin/codex-soma-bus.mjs"],env={CODEX_SOMA_HOME="/r",CODEX_SOMA_ROLE="lead",CODEX_SOMA_LEAD_ID="cr-1"},required=true,startup_timeout_sec=20,tool_timeout_sec=120,default_tools_approval_mode="approve"}',
     '-c', 'developer_instructions="Rules"',
-    '-c', 'sandbox_workspace_write.writable_roots=["/g/wt","/g/objects"]', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
-    '-c', 'shell_environment_policy.set={TMPPREFIX="/r/leads/cr-1/tmp/zsh",GIT_CONFIG_COUNT="3",GIT_CONFIG_KEY_0="gc.auto",GIT_CONFIG_VALUE_0="0",GIT_CONFIG_KEY_1="maintenance.auto",GIT_CONFIG_VALUE_1="false",GIT_CONFIG_KEY_2="core.fsmonitor",GIT_CONFIG_VALUE_2="false"}',
+    '-c', 'default_permissions="soma"', '-c', 'permissions.soma={extends=":workspace",filesystem={":slash_tmp"="read","/g/wt"="write","/g/objects"="write"}}',
+    '-c', 'shell_environment_policy.set={TMPPREFIX="/r/leads/cr-1/tmp/zsh",GIT_CONFIG_COUNT="5",GIT_CONFIG_KEY_0="gc.auto",GIT_CONFIG_VALUE_0="0",GIT_CONFIG_KEY_1="maintenance.auto",GIT_CONFIG_VALUE_1="false",GIT_CONFIG_KEY_2="core.fsmonitor",GIT_CONFIG_VALUE_2="false",GIT_CONFIG_KEY_3="commit.gpgsign",GIT_CONFIG_VALUE_3="false",GIT_CONFIG_KEY_4="tag.gpgsign",GIT_CONFIG_VALUE_4="false"}',
     '--', 'Do it.',
   ]);
+});
+
+test('what a lead may not read, and which hosts it reaches, is in its profile', () => {
+  const profile = (extra) => setting(lead({ roots: [], ...extra }), 'permissions.soma');
+  assert.equal(profile({ denied: ['~/.ssh', '~/.config', '~/**/.env*'] }), '{extends=":workspace",filesystem={":slash_tmp"="read","~/.ssh"="deny","~/.config"="deny","~/**/.env*"="deny","~/.config/git"="read"}}', 'git ends when it can\'t open its own settings');
+  assert.equal(profile({ denied: ['~/.ssh'] }), '{extends=":workspace",filesystem={":slash_tmp"="read","~/.ssh"="deny"}}');
+  assert.equal(profile({ hosts: ['registry.npmjs.org', '*.python.org'] }), '{extends=":workspace",filesystem={":slash_tmp"="read"},network={enabled=true,domains={"registry.npmjs.org"="allow","*.python.org"="allow"}}}');
+  assert.match(profile({ hosts: [] }), /domains=\{"\*"="allow"\}/, 'internet without a list is any host, but nothing on this machine');
+  // Without the proxy codex ignores the list and lets everything out, local sockets included.
+  const proxied = (argv) => argv.join(' ').includes('--enable network_proxy');
+  assert.deepEqual([lead(), lead({ hosts: null }), lead({ hosts: [] }), lead({ hosts: ['a.org'] })].map(proxied), [false, false, true, true]);
+  assert.deepEqual([{}, { webSearch: false }, { webSearch: true }].map((extra) => setting(lead(extra), 'web_search')), ['"disabled"', '"disabled"', '"live"']);
 });
 
 test('a resume is the same line with the thread id, and a prompt can start with a dash', () => {
@@ -72,8 +84,7 @@ test('a thread id that is not a UUID is refused: codex would silently start an e
 
 test('the orchestrator gets a read-only sandbox, no writable roots and may start outside a repository', () => {
   const argv = orchArgv({ prompt: 'p', model: 'm', effort: 'high', instructions: 'i', bus });
-  assert.equal(setting(argv, 'sandbox_mode'), '"read-only"');
-  assert.equal(setting(argv, 'sandbox_workspace_write.writable_roots'), undefined);
+  assert.equal(setting(argv, 'permissions.soma'), '{extends=":read-only",filesystem={":slash_tmp"="read"}}');
   assert.ok(argv.includes('--skip-git-repo-check'));
   assert.ok(orchArgv({ threadId: THREAD, prompt: 'p', model: 'm', effort: 'high', instructions: 'i', bus }).includes('--skip-git-repo-check'));
 });

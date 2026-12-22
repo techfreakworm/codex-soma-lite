@@ -72,7 +72,7 @@ test('it takes a turn for each batch of news, on one thread, and holds the lease
   await waitFor(() => s.calls() === 1 && unread(s.w.home, 'orch').events.length === 0, { what: 'the first turn' });
   const { argv, cwd } = s.call(0);
   assert.equal(cwd, s.w.home);
-  assert.ok(argv.includes('sandbox_mode="read-only"') && argv.includes('--skip-git-repo-check'));
+  assert.ok(argv.some((arg) => arg.startsWith('permissions.soma={extends=":read-only"') && arg.includes('"~/.ssh"="deny"')) && argv.includes('--skip-git-repo-check'));
   assert.match(argv.at(-1), /> Take in backlog\.md/);
   assert.ok(argv.some((arg) => arg.startsWith('developer_instructions="# soma orchestrator')));
   const session = argv.join(' ').match(/CODEX_SOMA_ORCH_SESSION="([^"]+)"/)[1];

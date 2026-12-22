@@ -805,8 +805,8 @@ test('a lead whose worktree was cleaned away can neither go on nor read anything
   const home = newHome({ a: 'failed', b: 'failed', c: 'failed' });
   const { tool, no } = await holder(home);
   updateFleet(home, (fleet) => {
-    Object.assign(getRow(fleet, 'a'), { thread_id: '019bfc3e-0000-7000-8000-000000000001', worktree: null });
-    Object.assign(getRow(fleet, 'c'), { thread_id: '019bfc3e-0000-7000-8000-000000000003', worktree: '/w/c' });
+    Object.assign(getRow(fleet, 'a'), { thread_id: THREAD_A, worktree: null });
+    Object.assign(getRow(fleet, 'c'), { thread_id: THREAD_B, worktree: '/w/c' });
   });
   for (const [name, args] of [['soma_resume', { note: 'x' }], ['soma_send', { message: 'x' }]]) {
     assert.match(await no('BAD_STATE', name, { lead: 'a', ...args }), /worktree of a was cleaned away.*new task/, name);

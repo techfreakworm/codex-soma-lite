@@ -419,6 +419,22 @@ test('a fleet that has nothing left to do says so once, with a digest', async (t
   assert.equal(s.types().filter((type) => type === 'FLEET_DRAINED').length, 2, 'and again after more work');
 });
 
+test('a task that waits for another one starts when that is done, and does not keep the fleet going by itself', async (t) => {
+  const s = scene(t, ['a']);
+  updateFleet(s.home, (fleet) => enqueue(fleet, [{ id: 'b', title: 'On top', repo: 'app', brief: 'b', base_branch: 'soma/a' }], loadConfig(s.home).config, s.now));
+  await s.tick();
+  s.runner('a', 101);
+  await s.tick(1000);
+  assert.deepEqual(s.launched, ['a'], 'although there is a second slot');
+  s.set('a', 'failed', { reason: 'no way' });
+  await s.tick(1000);
+  assert.deepEqual([s.launched, s.types().at(-1)], [['a'], 'FLEET_DRAINED'], 'nothing goes on without a person');
+  assert.match(fs.readFileSync(s.p.digest('2027-01-15'), 'utf8'), /## Needs you[^]*\*\*b\*\* On top\n {2}- waits for a, which failed[^]*## For the backlog/);
+  s.set('a', 'done');
+  await s.tick(1000);
+  assert.deepEqual(s.launched, ['a', 'b']);
+});
+
 test('a lead that will continue by itself keeps the fleet from being drained', async (t) => {
   const s = scene(t, ['a']);
   s.set('a', 'parked', { reason: 'usage-limit', parked_until: START + MIN });

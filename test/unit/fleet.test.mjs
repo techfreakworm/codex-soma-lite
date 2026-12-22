@@ -8,7 +8,7 @@ import { world } from '../helpers.mjs';
 import { SomaError, ensureTree, paths } from '../../lib/paths.mjs';
 import { DEFAULTS } from '../../lib/config.mjs';
 import {
-  STATUSES, enqueue, getRow, holdsSlot, nextQueued, readFleet, slotsUsed, transition, tryAcquireSlot, updateFleet, validateTask,
+  STATUSES, enqueue, getRow, holdsSlot, nextQueued, readFleet, slotsUsed, transition, tryAcquireSlot, updateFleet, validateTask, waitsFor,
 } from '../../lib/fleet.mjs';
 
 const newHome = () => ensureTree(mkdtempSync(join(world.tmp, 'fleet-'))).home;
@@ -237,4 +237,47 @@ test('the queue serves resumed rows first, then the oldest', () => {
   transition(back, 'queued', { now: T + 100 });
   fleet.tasks.push(back);
   assert.equal(nextQueued(fleet).id, 'back');
+});
+
+test('a task on the branch of another one waits until that one is done, and says when somebody has to help', () => {
+  const fleet = { version: 1, tasks: [] };
+  enqueue(fleet, [task('late', { base_branch: 'soma/early' }), task('early'), task('later', { base_branch: 'soma/late' })], config, T);
+  const [late, early, later] = fleet.tasks;
+  const waits = (row) => waitsFor(fleet, row);
+  assert.deepEqual(waits(late), { id: 'early', status: 'queued', stuck: false });
+  assert.equal(nextQueued(fleet).id, 'early');
+  for (const status of ['running', 'waiting', 'parked', 'completing']) {
+    early.status = status;
+    assert.deepEqual([waits(late), nextQueued(fleet)], [{ id: 'early', status, stuck: false }, null], status);
+  }
+  for (const status of ['failed', 'killed']) {
+    early.status = status;
+    assert.deepEqual([waits(late).stuck, waits(later)], [true, { id: 'late', status: 'queued', stuck: true }], 'and so on down the line');
+  }
+  early.status = 'done';
+  assert.deepEqual([waits(late), nextQueued(fleet).id], [null, 'late']);
+  Object.assign(late, { status: 'killed' });
+  Object.assign(later, { worktree: '/w' });
+  assert.equal(waits(later), null, 'one that has begun has all it needs');
+});
+
+test('whoever queues a task on the branch of one that has failed already knows what it builds on', () => {
+  const fleet = { version: 1, tasks: [] };
+  enqueue(fleet, [task('first'), task('before', { base_branch: 'soma/first' })], config, T);
+  const [first, before] = fleet.tasks;
+  Object.assign(first, { status: 'failed', finished_at: T + 10 });
+  enqueue(fleet, [task('after', { base_branch: 'soma/first' })], config, T + 20);
+  const after = fleet.tasks.at(-1);
+  assert.deepEqual([waitsFor(fleet, before).stuck, waitsFor(fleet, after), nextQueued(fleet).id], [true, null, 'after']);
+  Object.assign(first, { status: 'running', finished_at: null });
+  assert.equal(waitsFor(fleet, after).stuck, false, 'when that one goes on after all, its end is worth waiting for');
+});
+
+test('only a branch of this fleet, in the same repository, is waited for', () => {
+  const two = { ...config, repos: { ...config.repos, lib: { path: '/abs/lib', base_branch: 'main', setup: '' } } };
+  const fleet = { version: 1, tasks: [] };
+  enqueue(fleet, [task('a'), task('b', { base_branch: 'soma/elsewhere' }), task('c', { repo: 'lib', base_branch: 'soma/a' }), task('d', { base_branch: 'soma/d' }), task('e', { base_branch: 'soma/f' }), task('f', { base_branch: 'soma/e' })], two, T);
+  const [, b, c, d, e] = fleet.tasks;
+  assert.deepEqual([waitsFor(fleet, b), waitsFor(fleet, c)], [null, null]);
+  assert.deepEqual([waitsFor(fleet, d).stuck, waitsFor(fleet, e).stuck], [true, true], 'two that wait for each other wait for ever');
 });

@@ -56,6 +56,16 @@ test('without a command it explains itself; with a wrong one it exits 1', async 
   }
 });
 
+test('status says what a task waits for, and what somebody has to do about it', async (t) => {
+  const s = scene(t);
+  s.file('two.json', JSON.stringify([{ id: 'b', title: 'On top', repo: 'app', brief: 'x', base_branch: 'soma/a' }, { id: 'a', title: 'First', repo: 'app', brief: 'x' }]));
+  await s.ok('enqueue', '--file', 'two.json');
+  assert.match(await s.ok('status'), /b +queued .* waits for a$/m);
+  assert.equal(JSON.parse(await s.ok('status', '--json')).leads.find(({ id }) => id === 'b').waits_for, 'a');
+  s.set('a', { status: 'killed' });
+  assert.match(await s.ok('status'), /b +queued .* waits for a, which was killed: codex-soma resume a, or codex-soma kill b$/m);
+});
+
 test('a lead that was started a moment ago is starting, and one without a runner later on has lost it', async (t) => {
   const s = scene(t);
   s.file('tasks.json', JSON.stringify([{ id: 'a', title: 'First', repo: 'app', brief: 'Do it.' }]));
@@ -305,13 +315,24 @@ test('up starts one watchdog, down ends it, and the leads are left alone', needs
   await s.ok('queue', 'pause');
   await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
   const out = await s.ok('up');
-  assert.match(out, /1 task to do, at most 2 at a time.*up to 8M tokens.*orchestrator 3M.*11M/, 'what it can cost counts tasks, not slots');
+  assert.match(out, /1 task to do, at most 2 at a time.*up to 8M tokens.*orchestrator 3M.*11M at the very most/, 'what it can cost counts tasks, not slots');
   assert.match(await s.ok('up'), /already running/);
   assert.match(await s.ok('status'), /watchdog +running/);
   await tmux.newSession({ name: 'lead-a', cwd: s.w.home, env: s.w.env, argv: ['sleep', '100'] });
   assert.match(await s.ok('down'), /unwatched/);
   assert.deepEqual((await tmux.list()).map(({ session }) => session), ['lead-a']);
   assert.match(await s.ok('status'), /watchdog +not running/);
+});
+
+test('up adds up what each task may really use, and says so when there is no limit', needsTmux, async (t) => {
+  const s = scene(t, { tick_ms: 50, budgets: { huge: { tokens: 50_000_000, requests: 0, active_minutes: 0 }, open: { tokens: 0, requests: 1, active_minutes: 0 } } });
+  await s.ok('queue', 'pause');
+  await s.ok('enqueue', '--file', s.file('two.json', JSON.stringify([{ id: 'a', title: 'x', repo: 'app', brief: 'x' }, { id: 'b', title: 'x', repo: 'app', brief: 'x', budget_class: 'huge' }])));
+  await s.ok('budget', 'a', '--tokens', '30000000');
+  assert.match(await s.ok('up'), /2 tasks to do.*up to 80M tokens.*orchestrator 3M, so 83M at the very most/);
+  await s.ok('down');
+  await s.ok('enqueue', '--file', s.file('open.json', JSON.stringify([{ id: 'c', title: 'x', repo: 'app', brief: 'x', budget_class: 'open' }])));
+  assert.match(await s.ok('up'), /3 tasks to do.*no limit on the tokens of c/);
 });
 
 test('a tmux server that belongs to another fleet is left alone, and its folder is named', needsTmux, async (t) => {

@@ -57,8 +57,12 @@ Queue it with `codex-soma enqueue --file tasks.json`. There are more examples in
 A lead can't add single files of more than 512 MB, because git writes those straight into its packed history, which is
 locked. Files in Git LFS are fine.
 
-Tasks that touch the same code belong in one task. Leads don't see each other's branches, so you would have to merge two
-that conflict.
+A task on the branch of another one starts when that one is done, and `status` says what it waits for. If the other one
+fails or is killed, you decide: `resume` it, or `kill` the one that waits. To go on from what is there, queue a new task on
+that branch: it starts at once.
+
+Tasks that touch the same code belong in one task. Every lead starts from its base branch and works alone, so you would
+have to merge two that conflict. A lead can read the branches of the others, but nobody tells it to.
 
 **When is a task done?** When the lead says so and all of this holds: there is a commit on its branch, the worktree is
 clean, no commit message has a co-author or "Generated with" line, and the verify command passes. If something is missing,

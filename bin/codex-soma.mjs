@@ -14,11 +14,11 @@ import { parseBacklog } from '../lib/backlog.mjs';
 import { createControls } from '../lib/bus.mjs';
 import { plain, run, sweep } from '../lib/codex.mjs';
 import { DEFAULTS, describeNetwork, loadConfig } from '../lib/config.mjs';
-import { composeDigest, notSigned, writeDigest } from '../lib/digest.mjs';
+import { composeDigest, notSigned, waiting, writeDigest } from '../lib/digest.mjs';
 import { allEvents, appendEvent, clampPayload } from '../lib/events.mjs';
-import { getRow, readFleet, updateFleet } from '../lib/fleet.mjs';
+import { getRow, readFleet, updateFleet, waitsFor } from '../lib/fleet.mjs';
 import { isAlive, pidStart, readJson, sameStart, withLock, writeJsonAtomic } from '../lib/fsutil.mjs';
-import { loadRegistry } from '../lib/harness.mjs';
+import { mostTokens } from '../lib/harness.mjs';
 import { isStale, readLease, release } from '../lib/lease.mjs';
 import { runOrch } from '../lib/orch-runner.mjs';
 import { SomaError, ensureTree, paths, resolveHome } from '../lib/paths.mjs';
@@ -303,6 +303,15 @@ async function checkRepo(key, { path, base_branch: base, setup, internet, hosts,
 
 const millions = (n) => `${Math.round(n / 100_000) / 10}M`;
 
+function whatItMayCost(tasks, config) {
+  const most = tasks.map((row) => ({ id: row.id, tokens: mostTokens(row, config) }));
+  const open = most.filter(({ tokens }) => tokens === Infinity).map(({ id }) => id);
+  const sum = most.reduce((all, { tokens }) => all + tokens, 0);
+  const todo = `${tasks.length} task${tasks.length === 1 ? '' : 's'} to do, at most ${config.max_leads} at a time`;
+  if (open.length > 0) return `${todo}. There is no limit on the tokens of ${open.join(', ')}, so nobody can say what this costs at the very most.`;
+  return `${todo}. ${tasks.length === 1 ? 'It' : 'Together they'} can use up to ${millions(sum)} tokens and the orchestrator ${millions(config.orch.tokens)}, so ${millions(sum + config.orch.tokens)} at the very most.`;
+}
+
 async function up(args) {
   read(args, []);
   const p = ensureTree(homeOf());
@@ -316,10 +325,7 @@ async function up(args) {
   const version = await codexVersion();
   if (!version) throw new SomaError('E_CODEX', 'codex can\'t be started. "codex-soma doctor" shows what is missing');
   if (!version.startsWith(TESTED_CODEX)) warn(`warning: this is Codex ${version}, but the fleet was only tested with ${TESTED_CODEX}x`);
-  const classes = new Set(Object.values(loadRegistry()).filter(({ enabled }) => enabled !== false).map((harness) => harness.budget_class));
-  const largest = Math.max(...Object.entries(config.budgets).filter(([name]) => classes.has(name)).map(([, { tokens }]) => tokens));
-  const open = readFleet(p.home).tasks.filter(({ status }) => !FINISHED.includes(status)).length;
-  say(`${open} task${open === 1 ? '' : 's'} to do, at most ${config.max_leads} at a time. Each can use up to ${millions(largest)} tokens and the orchestrator ${millions(config.orch.tokens)}, so ${millions(open * largest + config.orch.tokens)} at the very most.`);
+  say(whatItMayCost(readFleet(p.home).tasks.filter(({ status }) => !FINISHED.includes(status)), config));
   await tmuxOf().kill('watchdog');
   rmSync(p.halt, { force: true });
   const started = Date.now();
@@ -525,7 +531,9 @@ const PARKED = {
   'usage-limit': () => 'goes on by itself when the usage limit resets',
 };
 
-function whatAbout(lead, record, row) {
+function whatAbout(lead, record, row, fleet) {
+  const waits = waitsFor(fleet, row);
+  if (waits) return waiting(row, waits);
   const { id, status, question, gate, reason, branch } = lead;
   if (status === 'parked' && Object.hasOwn(PARKED, reason)) return PARKED[reason](id);
   if (question) return `asks: ${oneLine(question.text)}`;
@@ -560,7 +568,7 @@ function status(args) {
     return 0;
   }
   const over = now.leads.filter((lead) => FINISHED.includes(lead.status)); // the latest first
-  const table = now.leads.filter((lead) => !over.slice(FINISHED_SHOWN).includes(lead)).map((lead) => [lead.id, lead.status, lead.harness ?? '-', `${lead.budget.pct} %`, clip(whatAbout(lead, recordOf(p.lead(lead.id).runner), getRow(fleet, lead.id)), 160)]);
+  const table = now.leads.filter((lead) => !over.slice(FINISHED_SHOWN).includes(lead)).map((lead) => [lead.id, lead.status, lead.harness ?? '-', `${lead.budget.pct} %`, clip(whatAbout(lead, recordOf(p.lead(lead.id).runner), getRow(fleet, lead.id), fleet), 160)]);
   table.unshift(['ID', 'STATUS', 'HARNESS', 'BUDGET', '']);
   const widths = [0, 1, 2, 3].map((i) => Math.max(...table.map((row) => row[i].length)));
   say();

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SomaError } from '../../lib/paths.mjs';
 import { DEFAULTS } from '../../lib/config.mjs';
-import { budgetFor, loadRegistry, raiseBudget, resolveHarness, validateHarness } from '../../lib/harness.mjs';
+import { budgetFor, loadRegistry, mostTokens, raiseBudget, resolveHarness, validateHarness } from '../../lib/harness.mjs';
 
 const code = (expected) => (e) => e instanceof SomaError && e.code === expected;
 const config = structuredClone(DEFAULTS);
@@ -94,4 +94,17 @@ test('a raise needs at least one sensible number', () => {
   }
   assert.equal(row.caps, null);
   assert.equal(raiseBudget(row, { tokens: null, active_minutes: 500.5 }, config).active_minutes, 500.5);
+});
+
+test('the most a task can use counts what a lead may still choose, its own class and raised caps', () => {
+  const config = structuredClone(DEFAULTS); // the largest class that a lead can choose has 8M
+  config.budgets.huge = { tokens: 50_000_000, requests: 0, active_minutes: 0 };
+  config.budgets.open = { tokens: 0, requests: 5, active_minutes: 0 };
+  assert.equal(mostTokens({}, config), 8_000_000);
+  assert.equal(mostTokens({ harness: 'H1' }, config), 8_000_000, 'it can change its mind');
+  assert.equal(mostTokens({ budget_class: 'huge' }, config), 50_000_000);
+  assert.equal(mostTokens({ caps: { tokens: 30_000_000 } }, config), 30_000_000);
+  assert.equal(mostTokens({ budget_class: 'open' }, config), Infinity);
+  config.budgets.review.tokens = 0;
+  assert.equal(mostTokens({}, config), Infinity, 'a class without a cap can be chosen by any lead');
 });

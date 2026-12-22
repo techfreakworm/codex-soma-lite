@@ -485,7 +485,7 @@ One tick every `tick_ms`, single instance by lock. Every phase is fast: it reads
 | 4 | gate | `completing` rows: start a gate worker, or act on its result (4.5) |
 | 5 | unpark | see below |
 | 6 | limits | freeze or thaw admission |
-| 7 | admit | one row per tick if not paused, not frozen, a slot is free and the stagger has passed |
+| 7 | admit | one row per tick if not paused, not frozen, a slot is free and the stagger has passed. A row whose base branch is `soma/<id>` of another task waits until that task is `done`. If that one fails or is killed meanwhile, the digest puts the waiting row under "Needs you". A row that was queued after that starts at once |
 | 8 | settle | nothing queued or active → FLEET_DRAINED once, digest file |
 | 8b | locks | `packed-refs.lock` in a repository with leads, unchanged for a minute of ticks → removed. A lead's git that was killed can leave it behind, and the operator's git would wait for it for ever |
 | 9 | notify | toasts per §5.4, from its own cursor; finished tasks batched over `toast_batch_s` |

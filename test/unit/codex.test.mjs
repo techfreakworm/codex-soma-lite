@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isAlive, waitFor, world } from '../helpers.mjs';
 import {
-  classifyFailure, descendants, isThreadId, leadArgv, leadEnv, orchArgv, parseEvent, renderEvent, runCodex, sweep, tomlString,
+  classifyFailure, descendants, isThreadId, leadArgv, leadEnv, orchArgv, parseEvent, renderEvent, run, runCodex, sweep, tomlString,
   tomlValue,
 } from '../../lib/codex.mjs';
 
@@ -212,4 +212,12 @@ test('sweep spares a pid that now belongs to another process', async () => {
   const deps = { ps: async () => '', pidStart: (pid) => ({ 5: 1000, 6: 900_000 })[pid] ?? null, kill: (pid) => killed.push(pid) };
   assert.deepEqual(await sweep([{ pid: 5, start: 1000 }, { pid: 6, start: 1000 }, { pid: 7, start: 1000 }], deps), [5]);
   assert.deepEqual(killed, [5]);
+});
+
+test('run returns what a command printed, and never throws', async () => {
+  assert.deepEqual(await run('/bin/sh', ['-c', 'echo out; echo err >&2; exit 4']), { code: 4, signal: null, stdout: 'out\n', stderr: 'err\n', timedOut: false });
+  assert.equal((await run('no-such-command', [])).code, 127);
+  const slow = await run('sleep', ['30'], { timeoutMs: 50 });
+  assert.equal(slow.timedOut, true);
+  assert.equal(slow.signal, 'SIGKILL');
 });

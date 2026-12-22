@@ -16,7 +16,7 @@ test('network failures are retried without a limit', needsTmux, async (t) => {
   const runs = fleet.codex.invocations({ lead: 'a' });
   assert.equal(runs.length, 7);
   assert.ok(runs.slice(1).every((run) => run.session === runs[0].thread));
-  assert.equal(row.attempts, 0, 'a retry is not a revival');
+  assert.equal(row.attempts, 0, `a retry is not a revival\n${fleet.describe()}`);
   assert.equal(fleet.events('LEAD_FAILED').length + fleet.events('LEAD_DEAD').length, 0);
 });
 

@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { needsTmux, sleep, waitFor } from '../helpers.mjs';
-import { change, completed, createFleet, harness, report, started } from './support.mjs';
+import { change, completed, createFleet, harness, readNdjson, report, started } from './support.mjs';
 
 const only = (caps) => ({ budgets: { standard: { tokens: 0, requests: 0, active_minutes: 0, ...caps } } });
 const spend = (tokens) => ({ usage: { input: tokens, cached: 0, output: 0 } });
@@ -28,6 +28,7 @@ test('a warning at 80 %, a stop at 100 %, and a raise', needsTmux, async (t) => 
 
   const warning = await fleet.event('BUDGET', 'a');
   assert.partialDeepStrictEqual(warning.payload, { pct: 80, by: 'tokens' });
+  await waitFor(() => readNdjson(fleet.file('leads/a/mailbox.ndjson')).length > 0, { what: 'the message that goes with it' });
   fleet.codex.release('warned');
   const milestone = await waitFor(() => fleet.codex.toolCalls('a', 'soma_report')[2], { what: 'the third report' });
   assert.deepEqual(milestone.reply.messages.map((message) => message.kind), ['budget'], 'the lead hears it with its next bus reply');

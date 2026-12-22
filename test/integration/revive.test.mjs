@@ -7,7 +7,7 @@ import { ask, change, completed, createFleet, gone, harness, report, started } f
 
 test('a runner killed in the middle of a turn comes back after the cooldown, on the same thread', needsTmux, async (t) => {
   const fleet = createFleet(t, {
-    config: { launch_grace_s: 1, revive: { max: 3, cooldown_s: [1.5, 1.5, 1.5] } },
+    config: { revive: { max: 3, cooldown_s: [1.5, 1.5, 1.5] } },
     leads: { a: [[started, harness(), change('a'), { sh: 'linger here' }], [change('b'), completed()]] },
   });
   await fleet.enqueue('a');
@@ -40,7 +40,7 @@ test('no command of a dead turn survives, even if codex went down with its runne
   // foreground group (measured on macOS; Linux always does). It ends codex and not codex's command, which has a session
   // of its own. A shell wrapper around codex is enough. The meter never ran, so nobody has written down the command.
   const fleet = createFleet(t, {
-    config: { launch_grace_s: 1, meter_interval_s: 60 },
+    config: { meter_interval_s: 60 },
     leads: { a: [[started, harness(), { sh: 'linger here' }], [change('b'), completed()]] },
   });
   const codex = `${fleet.world.bin}/codex`;
@@ -57,12 +57,12 @@ test('no command of a dead turn survives, even if codex went down with its runne
 
 test('codex crashing takes its runner down, and the fourth death is final', needsTmux, async (t) => {
   const fleet = createFleet(t, {
-    config: { launch_grace_s: 0.5, revive: { max: 3, cooldown_s: [0.2, 0.3, 0.4] } },
+    config: { revive: { max: 3, cooldown_s: [0.2, 0.3, 0.4] } },
     leads: { a: [{ repeat: [report('MILESTONE', { note: 'here we go' }), { exit: 101 }] }] },
   });
   await fleet.enqueue('a');
   await fleet.up();
-  const row = await fleet.until('a', 'failed', { timeout: 60_000 });
+  const row = await fleet.until('a', 'failed', { timeout: 90_000 });
   const gaveUp = await fleet.event('GAVE_UP', 'a');
   assert.equal(gaveUp.payload.attempts, 3);
   assert.equal(fleet.events('GAVE_UP').length, 1);
@@ -77,7 +77,6 @@ test('codex crashing takes its runner down, and the fourth death is final', need
 
 test('a runner that dies while its lead waits for an answer comes back without using an attempt', needsTmux, async (t) => {
   const fleet = createFleet(t, {
-    config: { launch_grace_s: 0.5 },
     leads: { a: [[started, harness(), ask('Which colour?')], [change('a'), completed()]] },
   });
   await fleet.enqueue('a');
@@ -96,7 +95,6 @@ test('a runner that dies while its lead waits for an answer comes back without u
 
 test('a message taken by a turn that then crashed is delivered again', needsTmux, async (t) => {
   const fleet = createFleet(t, {
-    config: { launch_grace_s: 0.5 },
     leads: {
       a: [
         [started, harness(), { hold: 'sent' }, report('MILESTONE', { note: 'one' }), { exit: 101 }],

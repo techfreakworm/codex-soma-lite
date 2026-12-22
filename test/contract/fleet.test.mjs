@@ -197,7 +197,7 @@ test('K7: kill ends the command a lead is running', needs, async (t) => {
 });
 
 test('K7: a lead whose runner was killed in the middle of a command goes on where it was', needs, async (t) => {
-  const fleet = realFleet(t, provider, { config: { launch_grace_s: 1 }, replies: [...begin, run('linger here'), commit('a'), done, say('finished')] });
+  const fleet = realFleet(t, provider, { replies: [...begin, run('linger here'), commit('a'), done, say('finished')] });
   await fleet.enqueue('a');
   await fleet.up();
   const command = await fleet.lingering('here');

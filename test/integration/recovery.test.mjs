@@ -68,7 +68,7 @@ test('`down --all` stops the leads too, and `up` continues them on their threads
 
 test('after the whole machine went down, `up` restores every lead to where it was', needsTmux, async (t) => {
   const fleet = createFleet(t, {
-    config: { max_leads: 3, launch_grace_s: 1 },
+    config: { max_leads: 3 },
     leads: {
       working: [[started, harness(), change('one'), { sh: 'linger here' }], [change('two'), completed()]],
       waiting: [[started, harness(), ask('Which colour?')], [change('three'), completed()]],

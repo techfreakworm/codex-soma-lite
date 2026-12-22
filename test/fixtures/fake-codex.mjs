@@ -19,7 +19,8 @@
 //   { hold: "name" }            wait until the test releases it
 //   { usage, requests }         `requests` more model requests of size {input, cached, output}; `usage` also sets the
 //                               size of the request behind any other step
-//   { rate: { primary, secondary } }   rate limits to report from now on
+//   { rate: { primary, secondary } }   rate limits to report from now on: { used_percent, window_minutes, resets_at },
+//                               or `resets_in` seconds from this moment
 //   { fail: kind or text }      end the turn the way Codex does when the provider fails; see FAILURES
 //   { exit: code }  { kill: signal }   die without finishing the turn
 //   { deaf: true }              ignore SIGINT from now on
@@ -601,7 +602,13 @@ class Turn {
       return undefined;
     }
     if (step.rate !== undefined) {
-      this.rate = step.rate;
+      const dated = (window) => {
+        if (window?.resets_in === undefined) return window;
+        const { resets_in: seconds, ...rest } = window;
+        return { ...rest, resets_at: Math.ceil(Date.now() / 1000) + seconds };
+      };
+      this.rate = step.rate && { primary: dated(step.rate.primary), secondary: dated(step.rate.secondary) };
+      log('rate', { lead: this.lead, turn: this.number, ...this.rate });
       return undefined;
     }
     if (step.fail) return this.fail(step.fail);

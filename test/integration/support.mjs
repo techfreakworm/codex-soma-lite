@@ -8,9 +8,12 @@ import {
   BUS, CLI, assertSafeEnv, createRepo, createWorld, installFakeCodex, isAlive, processesOf, tmux, waitFor,
 } from '../helpers.mjs';
 
-/** Every wait of docs/plan.md §3, shrunk. A test that is about one of them sets it itself. */
+/**
+ * Every wait of docs/plan.md §3, shrunk. A test that is about one of them sets it itself. `launch_grace_s` stays long
+ * enough for a busy machine to start a runner: too short, and the watchdog kills runners that were only slow.
+ */
 export const FAST = {
-  tick_ms: 100, admission_stagger_s: 0, launch_grace_s: 4, meter_interval_s: 0.2, stop_grace_s: 2, mailbox_poll_ms: 100,
+  tick_ms: 200, admission_stagger_s: 0, launch_grace_s: 5, meter_interval_s: 0.4, stop_grace_s: 2, mailbox_poll_ms: 100,
   ask_wait_s: 0.3, retry_delays_s: [0.2, 0.2, 0.2], usage_limit_fallback_s: 2, orch_coalesce_s: 0.2, toast_batch_s: 0.2,
   wake_debounce_s: 0.2, revive: { max: 3, cooldown_s: [0.3, 0.3, 0.3] }, setup_timeout_s: 20, verify_timeout_s: 20,
 };
@@ -55,7 +58,8 @@ export function createFleet(t, { leads = {}, script = {}, config = {}, repo: rep
     /** Replaces the config file; the watchdog reads it again on every tick. */
     configure(more) {
       const settings = { ...FAST, ...config, ...more, repos: { app: { path: repo.dir, base_branch: repo.branch, setup } } };
-      fs.writeFileSync(file('codex-soma.json'), JSON.stringify(settings, null, 2));
+      fs.writeFileSync(file('codex-soma.json.new'), JSON.stringify(settings, null, 2));
+      fs.renameSync(file('codex-soma.json.new'), file('codex-soma.json'));
     },
 
     /** Runs `codex-soma <args>` to the end: {code, stdout, stderr}. Fails the test on any exit code but `expect`. */

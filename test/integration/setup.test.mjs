@@ -18,7 +18,7 @@ test('setup runs once per worktree, before the first turn and outside the sandbo
   const fleet = createFleet(t, {
     config: { blocked_slot_minutes: 0.005 }, // so that the second turn belongs to a second runner
     repo: { files: { '.gitignore': 'node_modules/\n' } },
-    setup: 'mkdir node_modules && echo "$PWD ${CODEX_SANDBOX:-no sandbox}" >> node_modules/log && echo installed',
+    settings: { setup: 'mkdir node_modules && echo "$PWD ${CODEX_SANDBOX:-no sandbox}" >> node_modules/log && echo installed' },
     leads: { a: [[{ sh: 'cat node_modules/log' }, started, harness(), ask('Go on?')], [change('a'), completed()]] },
   });
   await fleet.enqueue('a');
@@ -39,7 +39,7 @@ test('a setup command that fails, hangs or changes tracked files fails the task 
     ['echo changed > README.md; echo new > stray.txt', {}, { reason: 'dirty-tree', files: ['README.md', 'stray.txt'] }],
   ]) {
     await t.test(expected.reason, async (t2) => {
-      const fleet = createFleet(t2, { setup, config, leads: { a: [goodTurn('a')] } });
+      const fleet = createFleet(t2, { settings: { setup }, config, leads: { a: [goodTurn('a')] } });
       await fleet.enqueue('a');
       await fleet.up();
       const payload = await failedSetup(fleet);
@@ -50,7 +50,7 @@ test('a setup command that fails, hangs or changes tracked files fails the task 
 });
 
 test('a setup that failed can be tried again, on a clean tree', needsTmux, async (t) => {
-  const fleet = createFleet(t, { setup: 'echo half > half-done.txt; test -f "$HOME/fixed" && rm half-done.txt', leads: { a: [goodTurn('a')] } });
+  const fleet = createFleet(t, { settings: { setup: 'echo half > half-done.txt; test -f "$HOME/fixed" && rm half-done.txt' }, leads: { a: [goodTurn('a')] } });
   await fleet.enqueue('a');
   await fleet.up();
   assert.equal((await failedSetup(fleet)).reason, 'exit');

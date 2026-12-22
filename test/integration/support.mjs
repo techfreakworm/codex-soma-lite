@@ -39,11 +39,11 @@ export const readNdjson = (file) => (fs.existsSync(file)
 /**
  * A fleet with one repo, `app`, and an `origin` that must never receive anything.
  *   leads    fake-codex scripts by lead id        config   laid over FAST
- *   repo     options for createRepo               setup    the repo's setup command
+ *   repo     options for createRepo               settings what the config says about the repo, such as `setup`
  *   install  puts something else on PATH as `codex`; the contract tests use the real one
  *   trouble  true when the test is about a watchdog in trouble; otherwise a WATCHDOG_ERROR fails it
  */
-export function createFleet(t, { leads = {}, script = {}, config = {}, repo: repoOptions = {}, setup = '', install, trouble = false } = {}) {
+export function createFleet(t, { leads = {}, script = {}, config = {}, repo: repoOptions = {}, settings = {}, install, trouble = false } = {}) {
   const world = createWorld({ label: t.name });
   const repo = createRepo(world, repoOptions);
   const origin = path.join(world.dir, 'origin.git');
@@ -57,8 +57,8 @@ export function createFleet(t, { leads = {}, script = {}, config = {}, repo: rep
 
     /** Replaces the config file; the watchdog reads it again on every tick. */
     configure(more) {
-      const settings = { ...FAST, ...config, ...more, repos: { app: { path: repo.dir, base_branch: repo.branch, setup } } };
-      fs.writeFileSync(file('codex-soma.json.new'), JSON.stringify(settings, null, 2));
+      const all = { ...FAST, ...config, ...more, repos: { app: { path: repo.dir, base_branch: repo.branch, ...settings } } };
+      fs.writeFileSync(file('codex-soma.json.new'), JSON.stringify(all, null, 2));
       fs.renameSync(file('codex-soma.json.new'), file('codex-soma.json'));
     },
 

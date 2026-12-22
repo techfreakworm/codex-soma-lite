@@ -117,6 +117,7 @@ function checkProfile({ soma, ...others }, { gitdir, common, fleet }) {
   ];
   assert.deepEqual(names('write').sort(), [
     ...inGitdir.map((name) => `${gitdir}/${name}`), `${common}/objects`, `${common}/refs/heads/soma/a`, `${common}/refs/heads/soma/a.lock`, `${common}/logs/refs/heads/soma/a`,
+    `${common}/packed-refs.lock`, // git takes it to end a cherry-pick; the packed refs themselves stay closed
   ].sort());
   const denied = names('deny');
   for (const keys of ['~/.ssh', '~/.aws', '~/.config', '~/.codex', '~/.claude*', '~/.netrc', '~/.npmrc', '~/.gnupg', '~/Library/Keychains']) assert.ok(denied.includes(keys), keys);

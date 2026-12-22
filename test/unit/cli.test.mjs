@@ -313,7 +313,7 @@ test('clean says which files that git ignores go along, and keeps them when the 
     fs.writeFileSync(path.join(tree.dir, '.gitignore'), 'cache/\nresults/\n');
     for (const args of [['add', '.'], ['commit', '-qm', 'chore: ignore results']]) assert.equal((await run('git', ['-C', tree.dir, ...args], { env: s.w.env })).code, 0);
     for (const name of ['cache/from-setup', 'results/run.csv']) { fs.mkdirSync(path.join(tree.dir, path.dirname(name)), { recursive: true }); fs.writeFileSync(path.join(tree.dir, name), 'x'); }
-    writeJsonAtomic(s.p.lead(id).setupFiles, { files: ['cache/from-setup'], dirs: ['cache'] });
+    writeJsonAtomic(s.p.lead(id).setupFiles, { files: { 'cache/from-setup': '1 1' }, dirs: ['cache'] });
   }
   const { code, err } = await s.cli('clean', 'a');
   assert.deepEqual([code, /ignored by git: results\/\n.*--force/.test(err), /cache/.test(err), fs.existsSync(path.join(trees.a.dir, 'results/run.csv'))], [3, true, false, true], err);
@@ -394,6 +394,17 @@ test('doctor looks up every model that is set, and says what it could not look u
   fs.writeFileSync(path.join(s.w.userHome, 'logged-out'), '');
   assert.match((await models({}))[0], /^warn model gpt-6\.3-astra .*could not be checked.*nobody is logged in/);
   assert.match((await models({ lead: { model: 'gpt-6-luna', effort: 'low' }, orch: { model: 'gpt-6-luna', effort: 'low' } }))[0], /^ok model gpt-6-luna at low/, 'codex brings this one along');
+});
+
+test('a variable that the settings name and this shell does not have is pointed out', async (t) => {
+  const s = scene(t);
+  const settings = readJson(s.p.config);
+  settings.repos.app.env = ['MADE_UP_SDK', 'MADE_UP_OTHER'];
+  writeJsonAtomic(s.p.config, settings);
+  s.w.env.MADE_UP_SDK = '/opt/sdk';
+  const { out } = await s.cli('doctor');
+  assert.match(out, /warn +settings +repos\.app\.env names MADE_UP_OTHER, which is not set in this shell/);
+  assert.doesNotMatch(out, /MADE_UP_SDK/);
 });
 
 test('a broken setting or state root exits 2 and names it', async (t) => {

@@ -45,8 +45,8 @@ test('the file overrides single keys, nested ones included', () => {
 });
 
 test('a repo needs an absolute path; base branch and setup have defaults', () => {
-  assert.deepEqual(load({ repos: { app: { path: '/abs/app' } } }).repos.app, { path: '/abs/app', base_branch: 'main', setup: '', home: 'open', read: [], internet: false, hosts: [], web_search: false });
-  const full = { path: '/abs/app', base_branch: 'develop', setup: 'npm ci', home: 'closed', read: ['/srv/models'], internet: true, hosts: ['docs.python.org'], web_search: true, model: 'gpt-6-luna', effort: 'low' };
+  assert.deepEqual(load({ repos: { app: { path: '/abs/app' } } }).repos.app, { path: '/abs/app', base_branch: 'main', setup: '', env: [], home: 'open', read: [], internet: false, hosts: [], web_search: false });
+  const full = { path: '/abs/app', base_branch: 'develop', setup: 'npm ci', env: ['JAVA_HOME', 'ANDROID_HOME'], home: 'closed', read: ['/srv/models'], internet: true, hosts: ['docs.python.org'], web_search: true, model: 'gpt-6-luna', effort: 'low' };
   assert.deepEqual(later({ repos: { app: full } }).config.repos.app, full);
   refuses({ repos: { app: { path: '/a', model: '' } } }, 'repos.app.model');
   refuses({ repos: { app: {} } }, 'repos.app.path');
@@ -117,6 +117,32 @@ test('hosts without internet do nothing, and that is said', () => {
   assert.equal(config.repos.app.internet, false);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /repos\.app\.hosts.*no effect.*repos\.app\.internet/);
+});
+
+test('variables are passed on by name, but none that looks like a secret or is ours', () => {
+  const refused = (env) => { try { load(app({ env })); return 'nothing was refused'; } catch (e) { return e.message; } };
+  for (const name of ['OPENAI_API_KEY', 'GITHUB_TOKEN', 'CLIENT_SECRET', 'DB_PASSWORD', 'MYSQL_PASSWD', 'AWS_CREDENTIALS', 'some_api_key', 'HF_TOKEN_PATH']) {
+    assert.match(refused(['JAVA_HOME', name]), new RegExp(`repos\\.app\\.env can't have "${name}": it looks like a secret`), name);
+  }
+  for (const name of ['PATH', 'HOME', 'TMPDIR', 'SSH_AUTH_SOCK', 'CODEX_HOME', 'CODEX_SOMA_HOME', 'GIT_DIR', 'GIT_AUTHOR_NAME']) {
+    assert.match(refused([name]), new RegExp(`repos\\.app\\.env can't have "${name}": codex-soma sets it itself, or keeps it from leads`), name);
+  }
+  for (const bad of ['JAVA_HOME', ['JAVA_HOME=/opt/jdk'], ['A B'], [''], [7], [null], { JAVA_HOME: '/opt/jdk' }]) assert.match(refused(bad), /repos\.app\.env must be a list of names of environment variables/, JSON.stringify(bad));
+  assert.deepEqual(load(app({ env: ['JAVA_HOME', 'GOPATH', 'GITLAB_HOME', 'HF_HOME', 'npm_config_registry'] })).repos.app.env.length, 5);
+});
+
+test('every place that is closed to leads has its reason, and none gets lost by accident', () => {
+  const home = [
+    '.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.config', '.netrc', '.npmrc', '.pypirc', '.git-credentials',
+    '.oci', '.terraform.d', '.android', '.gradle/gradle.properties', '.m2/settings.xml', '.cargo/credentials', '.cargo/credentials.toml', '.gem/credentials', '.composer/auth.json',
+    '.pgpass', '.my.cnf', '.vault-token', '.s3cfg', '.boto', '.databrickscfg', '.kaggle/kaggle.json', '.cache/huggingface/token', '.cache/huggingface/stored_tokens',
+    '.codex', '.claude*', '.claude*/**', '.gemini', '.local/share/opencode', '.env*', '[!.]*/**/.env*',
+    'Library/Keychains', '.local/share/keyrings', '.password-store',
+    '.zsh_history', '.zsh_sessions', '.bash_history', '.local/share/fish', '.python_history', '.node_repl_history', '.psql_history', '.mysql_history',
+    'Library/Cookies', 'Library/Safari', '.mozilla',
+  ];
+  const apps = ['Arc', 'BraveSoftware', 'Chromium', 'Firefox', 'Google', 'Microsoft Edge', 'Vivaldi', 'com.operasoftware.Opera', 'Slack', 'Code'];
+  assert.deepEqual([...DEFAULTS.deny_read].sort(), [...home.map((name) => `~/${name}`), ...apps.map((name) => `~/Library/Application Support/${name}`)].sort());
 });
 
 test('deny_read adds to what no lead may read', () => {

@@ -66,7 +66,9 @@ test('a session on somebody else\'s server is reached by its socket path', async
 });
 
 test('services get their own settings and the operator\'s basics, nothing else', () => {
-  const env = serviceEnv({ PATH: '/b', HOME: '/h', USER: 'u', TMPDIR: '/t', CODEX_HOME: '/c', OPENAI_API_KEY: 'x', TMUX: 'y', SSH_AUTH_SOCK: '/a/agent' }, { home: '/r', socket: 's' });
+  const all = { PATH: '/b', HOME: '/h', USER: 'u', TMPDIR: '/t', CODEX_HOME: '/c', OPENAI_API_KEY: 'x', TMUX: 'y', SSH_AUTH_SOCK: '/a/agent', JAVA_HOME: '/opt/jdk' };
+  const env = serviceEnv(all, { home: '/r', socket: 's' });
+  assert.deepEqual(serviceEnv(all, { home: '/r', socket: 's', names: ['JAVA_HOME', 'NOT_SET'] }), { ...env, JAVA_HOME: '/opt/jdk' }, 'and what the settings name');
   assert.deepEqual(env, { HOME: '/h', PATH: '/b', USER: 'u', CODEX_HOME: '/c', TMPDIR: '/t', SSH_AUTH_SOCK: '/a/agent', TERM: 'xterm-256color', CODEX_SOMA_HOME: '/r', CODEX_SOMA_TMUX_SOCKET: 's' });
 });
 

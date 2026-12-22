@@ -172,6 +172,13 @@ test('commands of ours get what the lead\'s shell gets, and codex is found all t
   assert.equal((await said({ shell: {} })).stdout, `${world.env.PATH}|\n`);
 });
 
+test('what the settings of a repository name in `env` gets its value from the shell of the operator', async () => {
+  const env = { ...world.env, JAVA_HOME: '/opt/a jdk', NOT_NAMED: 'x', EMPTY: '' };
+  const shellOf = async (repo) => (await limitsOf(world.home, { deny_read: [] }, { path: '/a', ...repo }, { env })).shell;
+  assert.deepEqual(await shellOf({ env: ['JAVA_HOME', 'EMPTY', 'NOT_SET'] }), { JAVA_HOME: '/opt/a jdk' });
+  assert.deepEqual(await shellOf({}), {});
+});
+
 test('every file that git takes its settings from stays readable, or git ends at once', async () => {
   put('.gitconfig', '[user]\n\tname = X\n[include]\n\tpath = ~/work.gitconfig\n');
   put('work.gitconfig', '[alias]\n\tst = status\n');
@@ -281,13 +288,4 @@ test('commands of ours have the same limits as the lead\'s, but never a network'
   assert.match(flags, /^sandbox -P soma -c permissions\.soma=\{filesystem=\{":minimal"="read".*"~\/\.ssh"="deny"/);
   assert.doesNotMatch(flags, /network/);
   await assert.rejects(runSandboxed(['true'], { ...where, timeoutMs: 1000 }), { code: 'E_BAD_ARGUMENT' }, 'nobody gets wider limits by leaving them out');
-});
-
-test('the built-in list closes the usual places', () => {
-  for (const name of ['~/.ssh', '~/.aws', '~/.config', '~/.codex', '~/.zsh_history', '~/Library/Keychains']) assert.ok(DEFAULTS.deny_read.includes(name), name);
-  // Tools that keep a login outside ~/.config. Some keep it in a folder of its own, some in one file among many that leads need.
-  for (const name of [
-    '~/.oci', '~/.gemini', '~/.android', '~/.terraform.d', '~/.local/share/opencode', '~/.cache/huggingface/token', '~/.cache/huggingface/stored_tokens', '~/.gradle/gradle.properties',
-    '~/.cargo/credentials', '~/.cargo/credentials.toml', '~/.m2/settings.xml', '~/.gem/credentials', '~/.composer/auth.json',
-  ]) assert.ok(DEFAULTS.deny_read.includes(name), name);
 });

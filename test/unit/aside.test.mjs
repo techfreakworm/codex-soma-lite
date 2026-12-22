@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { CLI, createRepo, world } from '../helpers.mjs';
-import { giveBack, ignoredFiles, isAside, putAside, putBack, recordSetup } from '../../lib/aside.mjs';
+import { changedSince, giveBack, ignoredFiles, isAside, putAside, putBack, recordSetup } from '../../lib/aside.mjs';
 import { run } from '../../lib/codex.mjs';
 import { realDeps, withLock } from '../../lib/fsutil.mjs';
 import { paths } from '../../lib/paths.mjs';
@@ -60,6 +60,19 @@ test('what is committed and what setup made is there for a check, and nothing el
   assert.deepEqual(s.all().filter(([name]) => !name.startsWith('coverage')), before, 'content, times and links');
   assert.ok(!fs.existsSync(s.files.aside));
   assert.match(fs.readFileSync(profiles, 'utf8'), new RegExp(`"${s.files.aside}"="write"`), 'moved in the sandbox: a lead may have put a link in the way');
+});
+
+test('whoever reads a verdict can see how many files of setup were not as it had made them', async () => {
+  const s = await scene();
+  assert.equal(changedSince(s.tree, s.files.record), 0);
+  s.put('node_modules/dep/index.js', 'patched, and longer than before\n');
+  fs.utimesSync(s.at('.env'), new Date(1000), new Date(1000));
+  fs.rmSync(s.at('node_modules/link.js'));
+  s.put('node_modules/dep/new.js'); // not one of them
+  assert.equal(changedSince(s.tree, s.files.record), 3);
+  fs.rmSync(s.at('node_modules'), { recursive: true });
+  assert.equal(changedSince(s.tree, s.files.record), 4);
+  assert.equal(changedSince(s.tree, path.join(world.dir, 'no-setup')), 0);
 });
 
 test('a file that the lead has committed counts, also when git ignores it', async () => {

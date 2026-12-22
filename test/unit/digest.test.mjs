@@ -18,6 +18,7 @@ test('a finished task shows its branch, its commits and what proved it', () => {
 test('it says when a result is worth less than it looks', () => {
   assert.match(digest([row('a', 'done', { gate_result: passed('lead') })]), /lead-proposed check: `npm test`/);
   assert.match(digest([row('a', 'done', { gate_result: passed('none', { verify: { status: 'none', source: 'none', command: null } }) })]), /not verified: there was no command to run/);
+  assert.match(digest([row('a', 'done', { gate_result: passed('task', { verify: { status: 'pass', source: 'task', command: 'npm test', setup_changed: 2 } }) })]), /checks passed: `npm test`\n  - it used the files that your setup command made as they were then: 2 of them had changed since/);
   for (const harness of ['H4', 'H6']) assert.match(digest([row('a', 'done', { harness, gate_result: passed() })]), /judged only by the lead itself \(H\d\)/);
   assert.match(digest([row('a', 'done', { gate_result: passed('task', { facts: { head: 'abcdef0', ahead: 1, signed: false, wants_signature: true, sign_error: 'no key' } }) })]), /1 commit, head `abcdef0`\n  - \*\*NOT SIGNED: no key\*\*/);
   assert.doesNotMatch(digest([row('a', 'done', { gate_result: passed('task', { facts: { head: 'abcdef0', ahead: 1, signed: false, wants_signature: false } }) })]), /signed/, 'whoever never signs need not be told');

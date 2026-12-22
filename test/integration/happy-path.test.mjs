@@ -168,7 +168,7 @@ test('codex is started exactly as docs/plan.md §4.1 and §4.5 say', needsTmux, 
         model_reasoning_effort: 'low', approval_policy: 'never', default_permissions: 'soma',
         shell_environment_policy: {
           set: {
-            TMPPREFIX: `${tmp}/zsh`, ...gitSettings({ 'gc.auto': '0', 'maintenance.auto': 'false', 'core.fsmonitor': 'false', 'commit.gpgsign': 'false', 'tag.gpgsign': 'false' }),
+            TMPPREFIX: `${tmp}/zsh`, HF_TOKEN_PATH: `${tmp}/no-huggingface-login`, ...gitSettings({ 'gc.auto': '0', 'maintenance.auto': 'false', 'core.fsmonitor': 'false', 'commit.gpgsign': 'false', 'tag.gpgsign': 'false' }),
           },
         },
         allow_login_shell: false, agents: { enabled: false }, web_search: 'disabled', skills: { include_instructions: false },
@@ -185,7 +185,7 @@ test('codex is started exactly as docs/plan.md §4.1 and §4.5 say', needsTmux, 
   });
 
   await t.test('place and environment', () => {
-    const allowed = ['CODEX_HOME', 'HOME', 'LANG', 'LOGNAME', 'PATH', 'SHELL', 'TERM', 'TMPDIR', 'USER'];
+    const allowed = ['CODEX_HOME', 'HF_TOKEN_PATH', 'HOME', 'LANG', 'LOGNAME', 'PATH', 'SHELL', 'TERM', 'TMPDIR', 'USER'];
     for (const run of [start, resume]) {
       assert.equal(run.cwd, worktree);
       // macOS adds the last one to every process.

@@ -215,7 +215,7 @@ codex exec [resume <thread_id>] --json --ignore-user-config --ignore-rules \
   -m <model> -c 'model_reasoning_effort="<effort>"' \
   -c 'approval_policy="never"' -c 'default_permissions="soma"' \
   -c 'permissions.soma={extends=":workspace",filesystem={":slash_tmp"="read","~/.ssh"="deny",…,"~/.config/git"="read","<gitdir>/index"="write",…,"<common>/objects"="write","<common>/objects/pack"="read",…}}' \
-  -c 'shell_environment_policy.set={TMPPREFIX="<root>/leads/<id>/tmp/zsh",GIT_CONFIG_COUNT="5",…}' \
+  -c 'shell_environment_policy.set={TMPPREFIX="<root>/leads/<id>/tmp/zsh",HF_TOKEN_PATH="<root>/leads/<id>/tmp/no-huggingface-login",GIT_CONFIG_COUNT="5",…}' \
   -c 'allow_login_shell=false' -c 'agents.enabled=false' \
   -c 'web_search="disabled"' -c 'skills.include_instructions=false' \
   -c 'features.code_mode.direct_only_tool_namespaces=["mcp__codex_soma"]' \
@@ -228,7 +228,8 @@ codex exec [resume <thread_id>] --json --ignore-user-config --ignore-rules \
 | detail | rule |
 |---|---|
 | cwd and stdin | cwd = worktree (exec refuses to start outside a git repo); stdin = `/dev/null` (exec reads any piped stdin to the end) |
-| env | only `HOME PATH SHELL USER LOGNAME LANG TERM`, `CODEX_HOME` if set, and `TMPDIR=<root>/leads/<id>/tmp` |
+| env | only `HOME PATH SHELL USER LOGNAME LANG TERM`, `CODEX_HOME` if set, and `TMPDIR=<root>/leads/<id>/tmp`. What `repos.<key>.env` names goes into `shell_environment_policy.set`, with the values that the operator's shell had at `up`; the checks and `setup` get it too |
+| `HF_TOKEN_PATH` | a file that isn't there. The real login is closed to leads, and huggingface_hub takes only "there is none" for an answer: on a file that it can't open it ends, also when the model is on the disk (OFFLINE). Codex leaves out variables whose names look like secrets, so this one is set explicitly |
 | `<gitdir>`, `<common>` | asked from git once, right after `git worktree add`, and recorded in `tree.json`; git renames duplicates, so the path is never built. Never asked from the worktree again: a forged answer would also widen the sandbox of the next turn |
 | writable in `<gitdir>` | `index(.lock)`, `HEAD.lock`, `logs/HEAD`, `COMMIT_EDITMSG`, `ORIG_HEAD(.lock)`, `AUTO_MERGE(.lock)`, `MERGE_HEAD`, `MERGE_MODE`, `MERGE_MSG(.lock)`, `SQUASH_MSG`, `CHERRY_PICK_HEAD(.lock)`, `REVERT_HEAD(.lock)`: enough to commit, amend, reset, merge, revert and cherry-pick. Not `HEAD`, so a lead can't leave its branch; not `commondir`, `gitdir`, `config.worktree` or anything new. `git commit <file>`, stash and rebase need more and fail (OFFLINE) |
 | writable in `<common>` | `refs/heads/soma/<id>(.lock)`, its log, `objects` without `objects/pack` and `objects/info`, and `lfs` where Git LFS is used. The operator's `git push` takes large files from there. Also `packed-refs.lock`, but not `packed-refs`: without it git can't end a cherry-pick, and gives its author to the next commits (OFFLINE) |

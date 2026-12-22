@@ -50,7 +50,7 @@ test('a lead starts with the launch line of the plan', () => {
     '-c', 'mcp_servers.codex_soma={command="/n/node",args=["/p/bin/codex-soma-bus.mjs"],env={CODEX_SOMA_HOME="/r",CODEX_SOMA_ROLE="lead",CODEX_SOMA_LEAD_ID="task-1"},required=true,startup_timeout_sec=20,tool_timeout_sec=120,default_tools_approval_mode="approve"}',
     '-c', 'developer_instructions="Rules"',
     '-c', 'default_permissions="soma"', '-c', 'permissions.soma={extends=":workspace",filesystem={"/g/objects"="write"}}',
-    '-c', 'shell_environment_policy.set={TMPPREFIX="/r/leads/task-1/tmp/zsh",GIT_CONFIG_COUNT="5",GIT_CONFIG_KEY_0="gc.auto",GIT_CONFIG_VALUE_0="0",GIT_CONFIG_KEY_1="maintenance.auto",GIT_CONFIG_VALUE_1="false",GIT_CONFIG_KEY_2="core.fsmonitor",GIT_CONFIG_VALUE_2="false",GIT_CONFIG_KEY_3="commit.gpgsign",GIT_CONFIG_VALUE_3="false",GIT_CONFIG_KEY_4="tag.gpgsign",GIT_CONFIG_VALUE_4="false"}',
+    '-c', 'shell_environment_policy.set={TMPPREFIX="/r/leads/task-1/tmp/zsh",HF_TOKEN_PATH="/r/leads/task-1/tmp/no-huggingface-login",GIT_CONFIG_COUNT="5",GIT_CONFIG_KEY_0="gc.auto",GIT_CONFIG_VALUE_0="0",GIT_CONFIG_KEY_1="maintenance.auto",GIT_CONFIG_VALUE_1="false",GIT_CONFIG_KEY_2="core.fsmonitor",GIT_CONFIG_VALUE_2="false",GIT_CONFIG_KEY_3="commit.gpgsign",GIT_CONFIG_VALUE_3="false",GIT_CONFIG_KEY_4="tag.gpgsign",GIT_CONFIG_VALUE_4="false"}',
     '--', 'Do it.',
   ]);
 });
@@ -109,7 +109,7 @@ test('no argument list can switch the sandbox or approvals off', () => {
 
 test('leads inherit a short list of variables and their own temp folder, never a secret', () => {
   const env = leadEnv({ HOME: '/h', PATH: '/b', USER: 'u', LANG: 'C', CODEX_HOME: '/c', OPENAI_API_KEY: 'x', AWS_SECRET: 'y', SSH_AUTH_SOCK: '/a/agent', TMPDIR: '/tmp/t', TMUX: 't', SHELL: '' }, { tmp: '/r/tmp' });
-  assert.deepEqual(env, { HOME: '/h', PATH: '/b', USER: 'u', LANG: 'C', CODEX_HOME: '/c', TMPDIR: '/r/tmp', TERM: 'dumb' });
+  assert.deepEqual(env, { HOME: '/h', PATH: '/b', USER: 'u', LANG: 'C', CODEX_HOME: '/c', TMPDIR: '/r/tmp', TERM: 'dumb', HF_TOKEN_PATH: '/r/tmp/no-huggingface-login' });
   assert.throws(() => leadEnv({ HOME: '/h' }, { tmp: '/t' }), { code: 'E_ENV' }, 'without PATH nothing would start');
 });
 

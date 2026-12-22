@@ -13,7 +13,7 @@ import { giveBack, ignoredFiles } from '../lib/aside.mjs';
 import { parseBacklog } from '../lib/backlog.mjs';
 import { createControls } from '../lib/bus.mjs';
 import { plain, run, sweep } from '../lib/codex.mjs';
-import { DEFAULTS, describeNetwork, loadConfig, settingsOf } from '../lib/config.mjs';
+import { DEFAULTS, describeNetwork, loadConfig, settingsOf, variablesIn } from '../lib/config.mjs';
 import { composeDigest, notSigned, uncheckable, waiting, writeDigest } from '../lib/digest.mjs';
 import { allEvents, appendEvent, clampPayload } from '../lib/events.mjs';
 import { NO_REPO, getRow, readFleet, transition, updateFleet, waitsFor } from '../lib/fleet.mjs';
@@ -129,11 +129,14 @@ async function until(check, seconds) {
   return false;
 }
 
+/** Variables that the settings name and that this shell doesn't have. Whoever needs them would only fail somewhere later. */
+const unset = ({ repos }) => Object.entries(repos).flatMap(([key, { env: names }]) => names.filter((name) => !env[name]).map((name) => `repos.${key}.env names ${name}, which is not set in this shell`));
+
 /** Start one of our own commands in its session. */
 function startSession(name, args) {
   const home = homeOf();
   return tmuxOf().newSession({
-    name, cwd: home, env: serviceEnv(env, { home, socket: socketOf() }), argv: [process.execPath, SELF, ...args], log: paths(home).log(name),
+    name, cwd: home, env: serviceEnv(env, { home, socket: socketOf(), names: variablesIn(settingsOf(home)) }), argv: [process.execPath, SELF, ...args], log: paths(home).log(name),
   });
 }
 
@@ -222,7 +225,7 @@ async function doctor(args) {
     const loaded = loadConfig(p.home);
     config = loaded.config;
     add('ok', 'settings', existsSync(p.config) ? p.config : 'all defaults');
-    for (const warning of loaded.warnings) add('warn', 'settings', warning);
+    for (const warning of [...loaded.warnings, ...unset(config)]) add('warn', 'settings', warning);
   } catch (e) {
     add('FAIL', 'settings', e.message);
   }
@@ -318,7 +321,7 @@ async function up(args) {
   const p = ensureTree(homeOf());
   await ownServer(p.home);
   const { config, warnings } = loadConfig(p.home);
-  for (const warning of warnings) warn(`warning: ${warning}`);
+  for (const warning of [...warnings, ...unset(config)]) warn(`warning: ${warning}`);
   if (lives(recordOf(p.watchdog))) {
     say('the watchdog is already running');
     return 0;

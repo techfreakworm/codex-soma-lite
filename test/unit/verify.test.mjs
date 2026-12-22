@@ -175,6 +175,22 @@ test('a check does not count what only lies there, says so, and leaves the lead 
   assert.equal(task.gate().pass, true);
 });
 
+test('what setup has made is there for a check, whoever has changed it since, and the verdict says so', async () => {
+  const task = await completing({ verify_hint: 'test -f local.db && echo run >> local.db && test -f two.txt' }); // tests that write to their database
+  const git = (...args) => run('git', ['-C', task.tree.dir, ...args]);
+  fs.writeFileSync(path.join(task.tree.dir, '.gitignore'), 'local.db\n');
+  await git('add', '.gitignore');
+  await task.work('one.txt');
+  fs.writeFileSync(path.join(task.tree.dir, 'local.db'), 'fresh\n');
+  await recordSetup(task.tree, paths(world.home).lead(task.id).setupFiles);
+  await runGate({ home: world.home, id: task.id });
+  assert.deepEqual([task.gate().pass, task.gate().verify.exit_code, task.gate().verify.setup_changed], [false, 1, undefined], 'the first check finds it as setup made it');
+  updateFleet(world.home, (fleet) => { getRow(fleet, task.id).gate_rounds = 1; });
+  await task.work('two.txt');
+  await runGate({ home: world.home, id: task.id });
+  assert.deepEqual([task.gate().pass, task.gate().verify.setup_changed], [true, 1], 'the second one as the first has left it');
+});
+
 test('checks that are interrupted count for nothing', async () => {
   const note = path.join(world.dir, 'check.pid');
   const task = await completing({ verify_hint: `[ -e ${note} ] || { echo $$ > ${note}; sleep 60; }` });

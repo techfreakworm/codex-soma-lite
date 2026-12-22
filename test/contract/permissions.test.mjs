@@ -150,22 +150,25 @@ test('K13: the built-in list closes every place it is for, and nothing that a le
     '.ssh/id_made_up', '.gnupg/private-keys-v1.d/key', '.aws/credentials', '.azure/token', '.kube/config', '.docker/config.json', '.config/tool/login', '.netrc', '.npmrc', '.pypirc', '.git-credentials',
     '.oci/config', '.terraform.d/credentials.tfrc.json', '.android/debug.keystore', '.gradle/gradle.properties', '.m2/settings.xml', '.cargo/credentials', '.cargo/credentials.toml', '.gem/credentials',
     '.composer/auth.json', '.cache/huggingface/token', '.cache/huggingface/stored_tokens', '.gemini/oauth_creds.json', '.local/share/opencode/auth.json',
+    '.pgpass', '.my.cnf', '.vault-token', '.s3cfg', '.boto', '.databrickscfg', '.kaggle/kaggle.json',
     '.codex/auth.json', '.env', '.envrc', 'code/app/.env', 'code/other/.env', 'code/other/api/.env.production', '.local/share/keyrings/login', '.password-store/x.gpg',
     '.zsh_history', '.zsh_sessions/a.history', '.bash_history', '.local/share/fish/fish_history', '.python_history', '.node_repl_history', '.psql_history', '.mysql_history',
     'Library/Keychains/made-up.keychain-db', 'Library/Cookies/x', 'Library/Safari/History.db', '.mozilla/firefox/x/logins.json',
-    ...['Arc', 'BraveSoftware', 'Chromium', 'Firefox', 'Google', 'Microsoft Edge', 'Vivaldi', 'com.operasoftware.Opera'].map((name) => `Library/Application Support/${name}/Default/Cookies`),
+    ...['Arc', 'BraveSoftware', 'Chromium', 'Firefox', 'Google', 'Microsoft Edge', 'Vivaldi', 'com.operasoftware.Opera', 'Slack', 'Code'].map((name) => `Library/Application Support/${name}/Default/Cookies`),
   ];
   const isFor = (entry) => (file) => (entry.includes('*') ? path.matchesGlob(`~/${file}`, entry) : `~/${file}/`.startsWith(`${entry}/`));
   assert.deepEqual(DEFAULTS.deny_read.filter((entry) => !entry.startsWith('~/.claude') && !secrets.some(isFor(entry))), [], 'each entry of the list has a file here');
   const own = path.relative(desk.home, desk.tree.dir);
   const others = [
     '.config/git/ignore', 'code/app/README.md', 'code/other/main.c', '.tools/bin/tool', 'Library/Application Support/Something/x', `${own}/.env`, `${own}/deep/.env.local`, '.codex-soma/leads/a/tmp/x',
-    '.m2/repository/x.jar', '.gradle/caches/x', '.cargo/registry/x', '.gem/ruby/x', '.composer/cache/x', '.cache/huggingface/hub/model', // next to a login that is closed
+    '.m2/repository/x.jar', '.gradle/caches/x', '.cargo/registry/x', '.gem/ruby/x', '.composer/cache/x', '.cache/huggingface/hub/model', '.kaggle/other', // next to a login that is closed
   ];
   for (const file of [...secrets, ...others]) desk.put(file);
   const tools = {
     'git status': works('git status'), node: works('node -e 1'), zsh: works('zsh -lc "echo ok" 2>&1 | grep -qx ok'), bash: works('bash -lc "echo ok" 2>&1 | grep -qx ok'),
     ...(hasPython && { python: works('python3 -c ""') }),
+    // The library ends on any other answer than this one, also when its model is on the disk.
+    'Hugging Face finds no login': works('test -n "$HF_TOKEN_PATH" && cat "$HF_TOKEN_PATH" 2>&1 | grep -q "No such file"'),
   };
   const files = ['.gitconfig', ...others, ...secrets];
   const { said, stderr } = await desk.lead({}, { readable: `${files.map((name) => `( exec 3< "$HOME/${name}" ) 2>/dev/null && echo "${name}"`).join('\n')}\ntrue`, ...tools });

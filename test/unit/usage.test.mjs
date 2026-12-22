@@ -89,6 +89,8 @@ test('spending can be measured while there are numbers, however many commands a 
   assert.deepEqual(after([tail(8, 131), 3], [tail(8, 131), 20], [tail(8, 131), 41], [tail(8, 131), 45], [tail(8, 131), 46]), [false, false, false, false, true], 'the file was far ahead of what we were told: that is no gap, but five that are not in it are');
   assert.deepEqual(after([tail(7, 91), 5, 600], [tail(7, 91), 6]), [false, true], 'five commands, and codex does not write here any more');
   assert.deepEqual(after([tail(7, 131, 1, 40), 41]), [false], 'forty commands, while the reply is still being written');
+  const numbersOnly = Array.from({ length: 20 }, (_, i) => [tail(8 + i, 91), 2 + i]);
+  assert.deepEqual(after(...numbersOnly, [tail(27, 91), 25], [tail(27, 91), 26]), [...numbersOnly.map(() => false), false, true], 'numbers for each reply and no lines about commands: as long as they come, all is well');
   assert.deepEqual(after([tail(7, 95, 2, 4), 5], [tail(7, 96, 2, 5), 6]), [false, true], 'it writes, but no numbers for two replies');
 });
 

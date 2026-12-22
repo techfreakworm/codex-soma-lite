@@ -59,34 +59,37 @@ test('every other line, and every damaged one, is ignored', () => {
 const line = (type, payload) => JSON.stringify({ timestamp: AT, ordinal: 1, type, payload });
 const call = line('response_item', { type: 'custom_tool_call', id: 'ctc_1', status: 'completed', name: 'exec', input: 'await tools.exec_command({cmd: "ls"})' });
 const output = line('response_item', { type: 'custom_tool_call_output', id: 'ctco_1', output: 'x'.repeat(5000) });
-const finished = line('event_msg', { type: 'item_completed', item: { type: 'command_execution' } });
+const finished = (type) => line('event_msg', { type: 'item_completed', thread_id: THREAD, turn_id: OTHER, item: { type, id: 'exec-1', command: ['zsh', '-lc', 'x'.repeat(500)] } });
 
-test('the tail counts lines, and replies of the model for which there is no number', () => {
-  const file = newFile(call, usageLine(1000, 0, 0), finished, finished);
+test('the tail counts finished commands, and what has come since the last number', () => {
+  const file = newFile(call, usageLine(1000, 0, 0), finished('CommandExecution'), finished('AgentMessage'));
   const tail = createTail(file);
-  const seen = (...more) => { appendFileSync(file, more.map((l) => `${l}\n`).join('')); const { usage, lines, unpaid } = tail.poll(); return [usage?.requests, lines, unpaid]; };
-  assert.deepEqual(seen(), [1, 4, 0]);
-  assert.deepEqual(seen(output, call), [1, 6, 1], 'its number comes a moment later');
-  assert.deepEqual(seen(usageLine(2000, 0, 0)), [2, 7, 0]);
-  assert.deepEqual(seen(output, call, call, call), [2, 11, 1], 'three calls in one reply');
-  assert.deepEqual(seen(output, output, output, call, finished), [2, 16, 2], 'and another reply without one');
+  const seen = (...more) => { appendFileSync(file, more.map((l) => `${l}\n`).join('')); const { usage, tools, unpaid } = tail.poll(); return [usage?.requests, tools, unpaid.replies, unpaid.tools]; };
+  assert.deepEqual(seen(), [1, 1, 0, 1], 'a message of the model is no command');
+  assert.deepEqual(seen(finished('McpToolCall'), finished('file_change')), [1, 3, 0, 3], 'in either of the two ways in which codex writes these names');
+  assert.deepEqual(seen(output, call), [1, 3, 1, 3], 'its number comes when the reply has ended');
+  assert.deepEqual(seen(finished('CommandExecution'), usageLine(2000, 0, 0)), [2, 4, 0, 0]);
+  assert.deepEqual(seen(output, call, call, call), [2, 4, 1, 0], 'three calls in one reply');
+  assert.deepEqual(seen(output, output, output, call, finished('CommandExecution')), [2, 5, 2, 1], 'and another reply without one');
+  renameSync(newFile(usageLine(1000, 0, 0), finished('CommandExecution')), file);
+  assert.deepEqual(seen(), [1, 6, 0, 1], 'when the file is replaced, what was counted stays counted');
 });
 
 test('spending can be measured while there are numbers, however many commands a reply runs', () => {
-  const tail = (requests, lines, unpaid = 0) => ({ usage: requests === null ? null : { requests }, lines, unpaid });
+  /** What the tail says: numbers and finished commands in the file, and since the last number, replies and finished commands. */
+  const tail = (requests, tools, replies = 0, since = 0) => ({ usage: requests === null ? null : { requests }, tools, unpaid: { replies, tools: since } });
   const play = (...looks) => { const watch = createWatch(30_000); return [looks.map(([seen, commands, seconds = 1]) => watch.isBlind(seen, commands, seconds * 1000)), watch.moved]; };
-  assert.deepEqual(play([tail(null, 5), 0], [tail(null, 9), 2, 60], [tail(null, 9), 3, 61], [tail(null, 9), 3, 90], [tail(null, 9), 3, 91]), [[false, false, false, false, true], false], 'never a number: three commands, and half a minute after the third');
-  assert.deepEqual(play([tail(null, 5), 0], [tail(null, 9), 4, 50], [tail(1, 10), 4, 55], [tail(1, 10), 4, 600]), [[false, false, false, false], true], 'the first reply ends long after its commands, and its number comes then');
-  assert.deepEqual(play([tail(7, 90), 0], [tail(7, 98), 6, 10], [tail(7, 98), 9, 39], [tail(7, 98), 9, 40]), [[false, false, false, true], false], 'a thread that had some goes on without: the lines at the start of a turn say nothing');
+  assert.deepEqual(play([tail(null, 0), 0], [tail(null, 2), 2, 60], [tail(null, 3), 3, 61], [tail(null, 3), 3, 90], [tail(null, 3), 3, 91]), [[false, false, false, false, true], false], 'never a number: three commands, and half a minute after the third');
+  assert.deepEqual(play([tail(null, 0), 0], [tail(null, 4), 4, 50], [tail(1, 4), 4, 55], [tail(1, 4), 4, 600]), [[false, false, false, false], true], 'the first reply ends long after its commands, and its number comes then');
+  assert.deepEqual(play([tail(7, 90), 0], [tail(7, 96), 6, 10], [tail(7, 99), 9, 39], [tail(7, 99), 9, 40]), [[false, false, false, true], false], 'a thread that had some goes on without');
 
-  // From here on this turn has had a number.
-  const before = [[tail(6, 80), 0], [tail(7, 90), 1]];
-  const after = (...looks) => { const [blind, moved] = play(...before, ...looks); assert.ok(moved); return blind.slice(before.length); };
-  assert.deepEqual(after([tail(7, 98), 9, 600]), [false], 'one script with eight commands: codex writes a line for each');
-  assert.deepEqual(after([tail(7, 90), 5, 600], [tail(7, 90), 6]), [false, true], 'five commands, and codex does not write here any more');
-  assert.deepEqual(after([tail(7, 92), 7], [tail(7, 92), 8]), [false, true], 'the last lines that it wrote belong to two of them');
-  assert.deepEqual(after([tail(7, 99, 1), 10], [tail(7, 99, 2), 5], [tail(7, 99, 2), 6]), [false, false, true], 'it writes, but no numbers for two replies');
-  assert.deepEqual(after([tail(8, 95), 5], [tail(9, 99), 9], [tail(9, 99), 13], [tail(9, 99), 14]), [false, false, false, true], 'counted from the last new number');
+  // From here on this turn has had a number. The file had 90 finished commands from earlier turns.
+  const after = (...looks) => { const [blind, moved] = play([tail(6, 90), 0], [tail(7, 91), 1], ...looks); assert.ok(moved); return blind.slice(2); };
+  assert.deepEqual(after([tail(7, 99, 0, 8), 9, 600]), [false], 'one script with eight commands');
+  assert.deepEqual(after([tail(8, 131), 3], [tail(8, 131), 20], [tail(8, 131), 41], [tail(8, 131), 45], [tail(8, 131), 46]), [false, false, false, false, true], 'the file was far ahead of what we were told: that is no gap, but five that are not in it are');
+  assert.deepEqual(after([tail(7, 91), 5, 600], [tail(7, 91), 6]), [false, true], 'five commands, and codex does not write here any more');
+  assert.deepEqual(after([tail(7, 131, 1, 40), 41]), [false], 'forty commands, while the reply is still being written');
+  assert.deepEqual(after([tail(7, 95, 2, 4), 5], [tail(7, 96, 2, 5), 6]), [false, true], 'it writes, but no numbers for two replies');
 });
 
 test('estTokens counts cached input at a tenth', () => {
@@ -99,7 +102,7 @@ test('estTokens counts cached input at a tenth', () => {
 test('the tail reports nothing before the first record, then the latest total and the number of requests', () => {
   const file = newFile(chatter);
   const tail = createTail(file);
-  assert.deepEqual(tail.poll(), { usage: null, rate: null, lines: 1, unpaid: 0 }, 'unknown is not zero');
+  assert.deepEqual(tail.poll(), { usage: null, rate: null, tools: 0, unpaid: { replies: 0, tools: 0 } }, 'unknown is not zero');
   appendFileSync(file, `${usageLine(1000, 900, 50)}\n${rateLine(window(10, 1797900000), null)}\n`);
   assert.deepEqual(tail.poll().usage, { input: 1000, cached: 900, output: 50, requests: 1, est_tokens: 240 });
   appendFileSync(file, `${chatter}\n${usageLine(3000, 2000, 60)}\n${usageLine(5000, 4000, 100)}\n`);
@@ -125,7 +128,7 @@ test('a missing file is unknown, and is picked up when it appears', () => {
   const file = newFile();
   renameSync(file, `${file}.away`);
   const tail = createTail(file);
-  assert.deepEqual(tail.poll(), { usage: null, rate: null, lines: 0, unpaid: 0 });
+  assert.deepEqual(tail.poll(), { usage: null, rate: null, tools: 0, unpaid: { replies: 0, tools: 0 } });
   writeFileSync(file, `${usageLine(10, 0, 1)}\n`);
   assert.equal(tail.poll().usage.requests, 1);
 });

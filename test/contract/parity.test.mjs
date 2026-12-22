@@ -210,7 +210,7 @@ test('threads that are unknown, misnamed or busy', parity, async (t) => {
     turns: [[{ say: 'one' }], [{ say: 'two' }], [{ sh: 'sleep 3' }, { say: 'three' }]],
   });
   await both.next(() => ['exec', ...BASE, '--', 'go']);
-  const missing = '019a0003-0000-7000-8000-00000000000c';
+  const missing = '019a0000-0000-7000-8000-000000000000';
 
   // A name that is no thread id starts a new thread, without a word.
   let [real, fake] = await both.next(() => ['exec', 'resume', 'not-a-thread-id', ...BASE, '--', 'go']);

@@ -589,6 +589,21 @@ test('soma_status reports pause, freeze, a live watchdog, and whose lease it is'
   assert.deepEqual([(await tool('soma_status')).paused, (await tool('soma_status')).pause_reason], [true, null], 'also when somebody made the file by hand');
 });
 
+test('soma_status says how full the usage limits are, by the newest numbers there are', async () => {
+  const home = newHome({ a: 'running', b: 'done' });
+  const bus = orchBus(home);
+  const limits = async () => (await call(bus, 'soma_status', {}, THREAD_A)).limits;
+  assert.equal(await limits(), null, 'no turn has ended yet');
+  const rate = (at, five, week) => ({ rate: { at, primary: { used_percent: five, window_minutes: 300, resets_at_s: T / 1000 + 600 }, secondary: { used_percent: week, window_minutes: 10080, resets_at_s: T / 1000 + 86_400 } } });
+  writeJsonAtomic(paths(home).lead('a').usage, rate(T - 5000, 10, 3));
+  writeJsonAtomic(paths(home).orch.usage, rate(T - 1000, 12, 4));
+  writeJsonAtomic(paths(home).lead('b').usage, rate(T - 9000, 90, 90));
+  assert.deepEqual(await limits(), {
+    at: iso(T - 1000), primary: { used_percent: 12, window_minutes: 300, resets_at: iso(T + 600_000) }, secondary: { used_percent: 4, window_minutes: 10080, resets_at: iso(T + 86_400_000) },
+  });
+  assert.equal(createControls({ home, by: 'operator', deps: fakeDeps() }).status({ lead: 'b' }).limits.primary.resets_at, T + 600_000, 'the CLI gets milliseconds, also for a single lead');
+});
+
 test('the watchdog counts as alive while it makes its rounds', async () => {
   const home = newHome({}, { tick_ms: 30_000 });
   const bus = orchBus(home);

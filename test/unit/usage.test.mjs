@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, renameSync, truncateSync, write
 import { join } from 'node:path';
 import { world } from '../helpers.mjs';
 import { SomaError } from '../../lib/paths.mjs';
-import { budgetVerdict, createTail, estTokens, findRollout, parseRolloutLine, pressure } from '../../lib/usage.mjs';
+import { budgetVerdict, createTail, currentLimits, estTokens, findRollout, parseRolloutLine, pressure } from '../../lib/usage.mjs';
 
 const THREAD = '019a0000-000a-7000-8000-00000000000a';
 const OTHER = '019a0001-000d-7000-8000-00000000000b';
@@ -185,4 +185,13 @@ test('a window that has already reset does not freeze, and only the newest readi
   const fresh = rate(NOW - 1000, { used_percent: 2, resets_at_s: S + 9000 }, null);
   assert.equal(pressure([full, fresh, null], opts).freeze, false, 'all leads share one account, so the newest reading is the truth');
   assert.equal(pressure([fresh, { ...full, at: NOW }], opts).freeze, true);
+});
+
+test('the limits are those of the newest record; a window that has reset since says nothing any more', () => {
+  const now = 2_000_000;
+  const at = (time, five, week) => ({ at: time, primary: five && { used_percent: five, window_minutes: 300, resets_at_s: 2100 }, secondary: week && { used_percent: week, window_minutes: 10080, resets_at_s: 1900 } });
+  assert.equal(currentLimits([], now), null);
+  assert.equal(currentLimits([undefined, null], now), null);
+  assert.deepEqual(currentLimits([at(5, 50, 60), undefined, at(9, 70, 80), at(7, 1, 2)], now), { at: 9, primary: { used_percent: 70, window_minutes: 300, resets_at: 2_100_000 }, secondary: null });
+  assert.deepEqual(currentLimits([at(5, null, null)], now), { at: 5, primary: null, secondary: null });
 });

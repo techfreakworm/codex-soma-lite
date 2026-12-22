@@ -42,11 +42,12 @@ const argv = process.argv.slice(2); const n = fs.readdirSync(${JSON.stringify(w.
 fs.writeFileSync(${JSON.stringify(w.dir)} + '/argv' + n + '.json', JSON.stringify({ argv, cwd: process.cwd() }));
 const script = ${JSON.stringify(script)}; const steps = script[Math.min(n, script.length - 1)]; const emit = (e) => console.log(JSON.stringify(e));
 process.on('SIGINT', () => process.exit(1));
-emit({ type: 'thread.started', thread_id: steps.find((s) => s.thread)?.thread ?? (argv[1] === 'resume' ? argv[2] : '019a0000-0000-7000-8000-00000000000' + n) });
+const thread = steps.find((s) => s.thread)?.thread ?? (argv[1] === 'resume' ? argv[2] : '019a0000-0000-7000-8000-00000000000' + n); emit({ type: 'thread.started', thread_id: thread });
 for (const s of steps) {
   if (s.sleep) await new Promise((r) => setTimeout(r, s.sleep));
+  if (s.inbox) commitCursors(${JSON.stringify(w.home)}, 'orch', unread(${JSON.stringify(w.home)}, 'orch', { limit: 1000 }).cursors);
   if (s.fail) { emit({ type: 'turn.failed', error: { message: s.fail } }); process.exit(1); }
-  if (s.usage) { const d = process.env.CODEX_HOME + '/sessions/2026/12/22'; fs.mkdirSync(d, { recursive: true }); fs.appendFileSync(d + '/rollout-x-019a0000-0000-7000-8000-000000000000.jsonl', JSON.stringify({ type: 'token_usage_record', payload: { thread_token_usage: { input_tokens: s.usage, cached_input_tokens: 0, output_tokens: 0 } } }) + '\\n'); }
+  if (s.usage) { const d = process.env.CODEX_HOME + '/sessions/2026/12/22'; fs.mkdirSync(d, { recursive: true }); fs.appendFileSync(d + '/rollout-x-' + thread + '.jsonl', JSON.stringify({ type: 'token_usage_record', payload: { thread_token_usage: { input_tokens: s.usage, cached_input_tokens: 0, output_tokens: 0 } } }) + '\\n'); }
 }
 commitCursors(${JSON.stringify(w.home)}, 'orch', unread(${JSON.stringify(w.home)}, 'orch', { limit: 1000 }).cursors);
 emit({ type: 'item.completed', item: { type: 'agent_message', text: 'Handled.' } }); emit({ type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } });
@@ -102,6 +103,38 @@ test('a restart goes on with the same thread and session, unless a new one is as
   running = s.start({ fresh: true });
   await waitFor(() => s.calls() === 3, { what: 'the third turn' });
   assert.notEqual(s.call(2).argv[1], 'resume');
+  await s.stop(running);
+});
+
+test('news that a turn has read is still news when the turn does not get to its end', async (t) => {
+  const s = scene(t, [[{ inbox: true }, { fail: 'Connection failed: x' }], [{ inbox: true }, { sleep: 60_000 }], []]);
+  s.tell('Take in the backlog');
+  const first = s.start();
+  await waitFor(() => s.calls() === 2, { what: 'a second turn, although the inbox is empty' });
+  assert.match(s.call(1).argv.at(-1), /> Take in the backlog/);
+  await s.stop(first);
+  const second = s.start();
+  await waitFor(() => s.calls() === 3, { what: 'a third turn, by a new runner' });
+  assert.match(s.call(2).argv.at(-1), /> Take in the backlog/);
+  await waitFor(() => readJson(s.p.orch.runner).owed.length === 0, { what: 'the news to be done with' });
+  assert.equal(await s.stop(second), 'stopped');
+  assert.equal(s.calls(), 3);
+});
+
+test('an orchestrator that breaks down keeps its lease, which tells the watchdog to start it again', async (t) => {
+  const s = scene(t, [[]]);
+  s.tell('one');
+  await assert.rejects(s.start({ deps: { ...agentDeps, print() {}, spawn() { throw new Error('no more processes'); } } }), /no more processes/);
+  assert.equal(readLease(s.w.home)?.kind, 'headless');
+});
+
+test('the meter follows the orchestrator to a new thread', async (t) => {
+  const s = scene(t, [[{ usage: 1000 }, { sleep: 200 }], [{ thread: '019a0000-0000-7000-9000-000000000000' }, { sleep: 3000 }], [{ usage: 20_000 }, { sleep: 300 }]], { orch: { tokens: 10_000 } });
+  s.tell('one');
+  const running = s.start();
+  await waitFor(() => s.calls() === 1 && unread(s.w.home, 'orch').events.length === 0, { what: 'the first turn' });
+  s.tell('two');
+  await waitFor(() => s.fleet().some(([type]) => type === 'BUDGET'), { what: 'the cap to be noticed on the new thread' });
   await s.stop(running);
 });
 

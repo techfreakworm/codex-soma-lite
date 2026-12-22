@@ -46,7 +46,7 @@ test('paths names every file of the state layout', () => {
   assert.equal(p.digest('2026-12-22'), '/r/digests/2026-12-22.md');
 });
 
-test('paths.lead names every file of one lead', () => {
+test('paths.lead names every file of one lead, and paths.orch the same files for the orchestrator', () => {
   const l = paths('/r').lead('cr-1');
   assert.deepEqual(l, {
     dir: '/r/leads/cr-1',
@@ -60,10 +60,15 @@ test('paths.lead names every file of one lead', () => {
     delivered: '/r/leads/cr-1/delivered.json',
     turns: '/r/leads/cr-1/turns.jsonl',
     stderr: '/r/leads/cr-1/stderr.log',
+    gate: '/r/leads/cr-1/gate.json',
     budgetTripped: '/r/leads/cr-1/BUDGET_TRIPPED',
     stop: '/r/leads/cr-1/STOP',
     tmp: '/r/leads/cr-1/tmp',
   });
+  const { orch } = paths('/r');
+  assert.deepEqual(Object.keys(orch), Object.keys(l));
+  assert.equal(orch.dir, '/r/orch');
+  assert.equal(orch.usage, '/r/orch/usage.json');
 });
 
 test('an id that is not a plain name never becomes a path', () => {
@@ -91,6 +96,6 @@ test('ensureTree creates the folders, private to the operator, and can run again
   const home = join(world.tmp, 'root');
   ensureTree(home);
   ensureTree(home);
-  for (const dir of ['state', 'events', 'leads', 'worktrees', 'logs', 'digests']) assert.ok(statSync(join(home, dir)).isDirectory(), dir);
+  for (const dir of ['state', 'events', 'leads', 'orch', 'worktrees', 'logs', 'digests']) assert.ok(statSync(join(home, dir)).isDirectory(), dir);
   assert.equal(statSync(home).mode & 0o777, 0o700, 'briefs and transcripts are readable by the operator only');
 });

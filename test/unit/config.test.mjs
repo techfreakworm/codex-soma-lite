@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { world } from '../helpers.mjs';
 import { SomaError, paths } from '../../lib/paths.mjs';
-import { DEFAULTS, INTERNET_BLOCKED, describeNetwork, loadConfig } from '../../lib/config.mjs';
+import { DEFAULTS, INTERNET_READY, describeNetwork, loadConfig } from '../../lib/config.mjs';
 
 const homeWith = (content) => {
   const home = mkdtempSync(join(world.tmp, 'config-'));
@@ -12,8 +12,8 @@ const homeWith = (content) => {
   return home;
 };
 const load = (content) => loadConfig(homeWith(content)).config;
-/** As it will be once internet for leads is available. */
-const later = (content) => loadConfig(homeWith(content), { internetBlocked: null });
+/** With internet for leads, whether it is available yet or not. */
+const later = (content) => loadConfig(homeWith(content), { internetReady: true });
 const refuses = (content, key) => assert.throws(
   () => loadConfig(homeWith(content)),
   (e) => e instanceof SomaError && e.code === 'E_CONFIG_INVALID' && e.message.includes(key),
@@ -45,8 +45,8 @@ test('the file overrides single keys, nested ones included', () => {
 });
 
 test('a repo needs an absolute path; base branch and setup have defaults', () => {
-  assert.deepEqual(load({ repos: { app: { path: '/abs/app' } } }).repos.app, { path: '/abs/app', base_branch: 'main', setup: '', internet: false, hosts: [], web_search: false });
-  const full = { path: '/abs/app', base_branch: 'develop', setup: 'npm ci', internet: true, hosts: ['registry.npmjs.org'], web_search: true, model: 'gpt-6-luna', effort: 'low' };
+  assert.deepEqual(load({ repos: { app: { path: '/abs/app' } } }).repos.app, { path: '/abs/app', base_branch: 'main', setup: '', home: 'open', read: [], internet: false, hosts: [], web_search: false });
+  const full = { path: '/abs/app', base_branch: 'develop', setup: 'npm ci', home: 'closed', read: ['/srv/models'], internet: true, hosts: ['docs.python.org'], web_search: true, model: 'gpt-6-luna', effort: 'low' };
   assert.deepEqual(later({ repos: { app: full } }).config.repos.app, full);
   refuses({ repos: { app: { path: '/a', model: '' } } }, 'repos.app.model');
   refuses({ repos: { app: {} } }, 'repos.app.path');
@@ -60,12 +60,17 @@ test('a repo needs an absolute path; base branch and setup have defaults', () =>
 
 const app = (more) => ({ repos: { app: { path: '/abs/app', ...more } } });
 
-test('internet cannot be switched on yet, and the settings say why', () => {
-  refuses(app({ internet: true, hosts: ['example.com'] }), `repos.app.internet can't be on. ${INTERNET_BLOCKED}`);
-  refuses({ repos: { a: { path: '/a', internet: true, hosts: ['example.com'] }, b: { path: '/b', internet: true, hosts: ['example.com'] } } }, `repos.a.internet and repos.b.internet can't be on. ${INTERNET_BLOCKED}`);
-  assert.match(INTERNET_BLOCKED, /isn't proven that a lead with internet can't read Keychain passwords\. See RUNBOOK\.$/);
-  assert.equal(load(app({ internet: false })).repos.app.internet, false);
-  assert.equal(load(app({ web_search: true })).repos.app.web_search, true);
+test('one constant decides whether internet can be switched on, and until then the settings say why', () => {
+  const online = { path: '/abs/app', internet: true, hosts: ['docs.python.org'] };
+  const at = (internetReady, repos = { app: online }) => loadConfig(homeWith({ repos }), { internetReady }).config.repos.app.internet;
+  const why = "can't be on. Internet for leads is not available yet: it isn't proven that a lead with internet can't read Keychain passwords. See RUNBOOK.";
+  assert.throws(() => at(false), (e) => e.code === 'E_CONFIG_INVALID' && e.message.endsWith(`repos.app.internet ${why}`));
+  assert.throws(() => at(false, { app: online, web: online }), (e) => e.message.endsWith(`repos.app.internet and repos.web.internet ${why}`));
+  assert.equal(at(false, { app: { path: '/abs/app' } }), false, 'everybody else goes on');
+  assert.equal(at(true), true);
+  let byItself = true;
+  try { at(undefined); } catch { byItself = false; }
+  assert.equal(byItself, INTERNET_READY);
 });
 
 test('internet needs hosts, and hosts are names', () => {
@@ -76,7 +81,7 @@ test('internet needs hosts, and hosts are names', () => {
   assert.deepEqual(config.repos.third.hosts, [], 'every repository has a list of its own');
   assert.deepEqual(load(app()).repos.app.hosts, [], 'also in the next config that is loaded');
   for (const none of [{}, { hosts: [] }]) {
-    assert.throws(() => later(app({ internet: true, ...none })), (e) => e.code === 'E_CONFIG_INVALID' && /repos\.app\.hosts must name at least one host/.test(e.message), 'an empty list does not mean everything');
+    assert.throws(() => later(app({ internet: true, ...none })), (e) => e.code === 'E_CONFIG_INVALID' && /repos\.app\.internet needs at least one entry in hosts/.test(e.message), 'an empty list does not mean everything');
   }
 
   for (const bad of ['yes', 1, null, ['registry.npmjs.org']]) refuses(app({ internet: bad }), 'repos.app.internet');
@@ -132,13 +137,55 @@ test('a folder that leads have to read cannot be denied', () => {
   refuses(at('/abs/..odd/app', { deny_read: ['/abs'] }), 'repos.app.path is inside "/abs"');
   refuses(at(`${process.env.HOME}/work/app`, { deny_read: ['~/work'] }), 'repos.app.path is inside "~/work"');
   refuses(at(`${process.env.HOME}/.config/editor`), 'repos.app.path is inside "~/.config"');
+  refuses(at(`${process.env.HOME}/.claude/plugin`), 'repos.app.path is inside "~/.claude*/**"');
   load(at(`${process.env.HOME}/.config/editor`, { deny_read: false }));
-  load(at('/abs/app', { deny_read: ['/abs/app/secrets', '/abs/ap', '/abs/app-old', '/abs/**/*.pem'] }));
+  load(at('/abs/app', { deny_read: ['/abs/app/secrets', '/abs/ap', '/abs/app-old', '/abs/**/*.pem', '/abs/*'] }));
   const home = homeWith();
   writeFileSync(paths(home).config, JSON.stringify({ deny_read: [join(home, '..')] }));
   assert.throws(() => loadConfig(home), { code: 'E_CONFIG_INVALID' }, 'the state root holds the worktrees');
   writeFileSync(paths(home).config, JSON.stringify({ deny_read: [world.tmp] }));
   assert.throws(() => loadConfig(home), (e) => e.message.includes(`the state root is inside "${world.tmp}"`));
+  writeFileSync(paths(home).config, JSON.stringify({ deny_read: [`${world.tmp}/**`] }));
+  assert.throws(() => loadConfig(home), (e) => e.message.includes(`the state root is inside "${world.tmp}/**"`));
+});
+
+test('a home is open or closed, and always closed where there is a way to the web', () => {
+  assert.deepEqual([load(app()).repos.app.home, load(app({ home: 'closed' })).repos.app.home], ['open', 'closed']);
+  for (const [key, more] of [['internet', { internet: true, hosts: ['docs.python.org'] }], ['web_search', { web_search: true }]]) {
+    const forced = later(app(more));
+    assert.deepEqual([forced.config.repos.app.home, forced.warnings], ['closed', []], key);
+    const against = later(app({ ...more, home: 'open' }));
+    assert.equal(against.config.repos.app.home, 'closed', key);
+    assert.equal(against.warnings.length, 1);
+    assert.match(against.warnings[0], new RegExp(`repos\\.app\\.home.*no effect while repos\\.app\\.${key} is on.*closed`));
+  }
+  for (const bad of ['keys', true, null, '']) refuses(app({ home: bad }), 'repos.app.home');
+});
+
+test('a closed home can open single places, but not take back what makes it closed', () => {
+  const closed = (...read) => app({ home: 'closed', read });
+  const read = ['~/data', '/srv/models', `${process.env.HOME}/notes/app`];
+  const { config, warnings } = loadConfig(homeWith(closed(...read)));
+  assert.deepEqual([config.repos.app.read, warnings], [read, []]);
+  assert.deepEqual(later(app({ web_search: true, read })).warnings, [], 'this home is closed as well');
+  for (const bad of ['data', '', '~', '~/', '/', '~/a/../..', '~/data/*', '~/**', 7, null]) refuses(closed('~/fine', bad), 'repos.app.read');
+  refuses(app({ home: 'closed', read: '~/data' }), 'repos.app.read');
+  for (const whole of [process.env.HOME, `${process.env.HOME}/`, dirname(process.env.HOME)]) refuses(closed(whole), `repos.app.read names "${whole}", which opens the whole home`);
+
+  const home = homeWith();
+  for (const place of [home, dirname(home), paths(home).fleet]) {
+    writeFileSync(paths(home).config, JSON.stringify(closed(place)));
+    assert.throws(() => loadConfig(home), (e) => e.message.includes(`repos.app.read names "${place}", which opens the state root`), place);
+  }
+});
+
+test('an entry in read that does nothing is pointed out', () => {
+  const warned = (more) => loadConfig(homeWith({ ...app({ home: 'closed', ...more }), deny_read: ['/srv/keys'] })).warnings;
+  assert.match(warned({ read: ['~/data', '~/.ssh/config'] }).join(), /^"repos\.app\.read" in codex-soma\.json names "~\/\.ssh\/config", but "~\/\.ssh" is closed to every lead \(deny_read\)$/);
+  assert.match(warned({ read: [`${process.env.HOME}/.aws`] }).join(), /but "~\/\.aws" is closed/);
+  assert.match(warned({ read: ['/srv/keys/ci'] }).join(), /but "\/srv\/keys" is closed/);
+  assert.match(warned({ read: ['~/code/app/.env'] }).join(), /but "~\/\[!\.\]\*\/\*\*\/\.env\*" is closed/, 'a pattern beats every exception');
+  assert.match(warned({ home: 'open', read: ['~/data'] }).join(), /^"repos\.app\.read" in codex-soma\.json has no effect while repos\.app\.home is "open"/);
 });
 
 test('the network is described for the prompt of a lead', () => {

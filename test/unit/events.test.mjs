@@ -65,13 +65,13 @@ test('ids sort as text in the order they were made, whatever the clock does', ()
 
 test('an event comes back as it was stored, and ts is the time in its id', () => {
   const home = newHome();
-  const event = appendEvent(home, 'cr-1', { type: 'NEEDS_INPUT', payload: { question_id: 'q1', question: 'Which?\nOne' } }, at(T));
-  assert.deepEqual(event, { id: `${T}-0000-39u`, ts: T, type: 'NEEDS_INPUT', lead: 'cr-1', payload: { question_id: 'q1', question: 'Which?\nOne' } });
-  assert.deepEqual(readStream(home, 'cr-1'), [event]);
-  assert.deepEqual(readStream(home, 'cr-1', { sinceId: event.id }), []);
-  assert.deepEqual(readStream(home, 'cr-2'), [], 'a stream nobody wrote to is empty');
-  const fleet = appendEvent(home, 'fleet', { type: 'KILLED', lead: 'cr-1', payload: { by: 'operator' } }, at(T));
-  assert.equal(fleet.lead, 'cr-1');
+  const event = appendEvent(home, 'task-1', { type: 'NEEDS_INPUT', payload: { question_id: 'q1', question: 'Which?\nOne' } }, at(T));
+  assert.deepEqual(event, { id: `${T}-0000-39u`, ts: T, type: 'NEEDS_INPUT', lead: 'task-1', payload: { question_id: 'q1', question: 'Which?\nOne' } });
+  assert.deepEqual(readStream(home, 'task-1'), [event]);
+  assert.deepEqual(readStream(home, 'task-1', { sinceId: event.id }), []);
+  assert.deepEqual(readStream(home, 'task-2'), [], 'a stream nobody wrote to is empty');
+  const fleet = appendEvent(home, 'fleet', { type: 'KILLED', lead: 'task-1', payload: { by: 'operator' } }, at(T));
+  assert.equal(fleet.lead, 'task-1');
   assert.equal(appendEvent(home, 'fleet', tell('x'), at(T)).lead, null);
 });
 
@@ -79,7 +79,7 @@ test('a type that is not in the table, or in the wrong stream, is refused', () =
   const home = newHome();
   assert.throws(() => appendEvent(home, 'fleet', { type: 'KILED', payload: {} }), code('E_EVENT_TYPE'));
   assert.throws(() => appendEvent(home, 'fleet', { type: 'constructor', payload: {} }), code('E_EVENT_TYPE'));
-  assert.throws(() => appendEvent(home, 'cr-1', { type: 'KILLED', payload: { by: 'x' } }), code('E_EVENT_TYPE'), 'only its own bus writes a lead\'s stream');
+  assert.throws(() => appendEvent(home, 'task-1', { type: 'KILLED', payload: { by: 'x' } }), code('E_EVENT_TYPE'), 'only its own bus writes a lead\'s stream');
   assert.throws(() => appendEvent(home, 'fleet', { type: 'COMPLETED', payload: { summary: 'x' } }), code('E_EVENT_TYPE'));
   assert.throws(() => appendEvent(home, '../x', note(1)), code('E_BAD_ID'));
   assert.deepEqual(readStream(home, 'fleet'), []);
@@ -87,19 +87,19 @@ test('a type that is not in the table, or in the wrong stream, is refused', () =
 
 test('a payload without a required field is refused by name; false and 0 count as present', () => {
   const home = newHome();
-  assert.throws(() => appendEvent(home, 'cr-1', { type: 'COMPLETED', payload: { paths: [] } }), (e) => code('E_EVENT_PAYLOAD')(e) && /summary/.test(e.message));
-  assert.throws(() => appendEvent(home, 'cr-1', { type: 'NEEDS_INPUT', payload: { question_id: 'q', question: '  ' } }), code('E_EVENT_PAYLOAD'));
-  assert.throws(() => appendEvent(home, 'cr-1', { type: 'COMPLETED', payload: 'done' }), code('E_EVENT_PAYLOAD'));
-  appendEvent(home, 'fleet', { type: 'GATE_FAILED', lead: 'cr-1', payload: { round: 0, final: false, reasons: ['x'] } });
+  assert.throws(() => appendEvent(home, 'task-1', { type: 'COMPLETED', payload: { paths: [] } }), (e) => code('E_EVENT_PAYLOAD')(e) && /summary/.test(e.message));
+  assert.throws(() => appendEvent(home, 'task-1', { type: 'NEEDS_INPUT', payload: { question_id: 'q', question: '  ' } }), code('E_EVENT_PAYLOAD'));
+  assert.throws(() => appendEvent(home, 'task-1', { type: 'COMPLETED', payload: 'done' }), code('E_EVENT_PAYLOAD'));
+  appendEvent(home, 'fleet', { type: 'GATE_FAILED', lead: 'task-1', payload: { round: 0, final: false, reasons: ['x'] } });
 });
 
 test('damaged lines are skipped, and the next id still sorts after everything readable', () => {
   const home = newHome();
-  const first = appendEvent(home, 'cr-1', note(1), at(T + 5));
-  appendFileSync(paths(home).stream('cr-1'), 'garbage\n{"no":"id"}\n{"id":"17');
-  const second = appendEvent(home, 'cr-1', note(2), at(T));
+  const first = appendEvent(home, 'task-1', note(1), at(T + 5));
+  appendFileSync(paths(home).stream('task-1'), 'garbage\n{"no":"id"}\n{"id":"17');
+  const second = appendEvent(home, 'task-1', note(2), at(T));
   assert.ok(second.id > first.id, `${second.id} must sort after ${first.id}`);
-  assert.deepEqual(readStream(home, 'cr-1').map((e) => e.payload.note), ['1', '2']);
+  assert.deepEqual(readStream(home, 'task-1').map((e) => e.payload.note), ['1', '2']);
 });
 
 test('processes that write one stream at the same time never share an id or lose a line', async () => {
@@ -119,9 +119,9 @@ test('processes that write one stream at the same time never share an id or lose
 
 test('unread merges all streams by time, stops at the limit, and says how many are left', () => {
   const home = newHome();
-  appendEvent(home, 'cr-1', note('a'), at(T + 1));
+  appendEvent(home, 'task-1', note('a'), at(T + 1));
   appendEvent(home, 'fleet', tell('b'), at(T + 2));
-  appendEvent(home, 'cr-1', note('c'), at(T + 3));
+  appendEvent(home, 'task-1', note('c'), at(T + 3));
   const first = unread(home, 'orch', { limit: 2 });
   assert.deepEqual(first.events.map((e) => e.payload.note ?? e.payload.text), ['a', 'b']);
   assert.equal(first.remaining, 1);
@@ -135,9 +135,9 @@ test('unread merges all streams by time, stops at the limit, and says how many a
 test('allEvents gives the whole log in one order, and needs no cursor', () => {
   const home = newHome();
   assert.deepEqual(allEvents(home), []);
-  appendEvent(home, 'cr-1', note('a'), at(T + 1));
+  appendEvent(home, 'task-1', note('a'), at(T + 1));
   appendEvent(home, 'fleet', tell('b'), at(T + 2));
-  appendEvent(home, 'cr-2', note('c'), at(T));
+  appendEvent(home, 'task-2', note('c'), at(T));
   assert.deepEqual(allEvents(home).map((e) => e.payload.note ?? e.payload.text), ['c', 'a', 'b']);
   assert.equal(unread(home, 'orch').events.length, 3);
 });
@@ -147,19 +147,19 @@ test('an event that arrives late in a quiet stream is still delivered', () => {
   const home = newHome();
   appendEvent(home, 'fleet', tell('b'), at(T + 9));
   commitCursors(home, 'orch', unread(home, 'orch').cursors);
-  appendEvent(home, 'cr-1', note('a'), at(T + 5));
+  appendEvent(home, 'task-1', note('a'), at(T + 5));
   assert.deepEqual(unread(home, 'orch').events.map((e) => e.payload.note), ['a']);
 });
 
 test('each reader has its own cursors, and a cursor never moves back', () => {
   const home = newHome();
-  const a = appendEvent(home, 'cr-1', note('a'), at(T));
-  const b = appendEvent(home, 'cr-1', note('b'), at(T + 1));
-  commitCursors(home, 'orch', { 'cr-1': b.id });
+  const a = appendEvent(home, 'task-1', note('a'), at(T));
+  const b = appendEvent(home, 'task-1', note('b'), at(T + 1));
+  commitCursors(home, 'orch', { 'task-1': b.id });
   assert.equal(unread(home, 'orch-wake').events.length, 2);
-  commitCursors(home, 'orch', { 'cr-1': a.id });
+  commitCursors(home, 'orch', { 'task-1': a.id });
   assert.equal(unread(home, 'orch').events.length, 0);
-  assert.deepEqual(readJson(paths(home).cursors), { orch: { 'cr-1': b.id } });
+  assert.deepEqual(readJson(paths(home).cursors), { orch: { 'task-1': b.id } });
 });
 
 test('damaged cursors are reported, not treated as "nothing read yet"', () => {
@@ -219,9 +219,9 @@ test('clampPayload drops what JSON cannot carry and leaves its input alone', () 
 
 test('an event is clamped on its way into the log', () => {
   const home = newHome();
-  const event = appendEvent(home, 'cr-1', note('n'.repeat(5000)));
+  const event = appendEvent(home, 'task-1', note('n'.repeat(5000)));
   assert.equal(event.payload.note.length, 2000);
-  assert.ok(readFileSync(paths(home).stream('cr-1')).length < 2500);
+  assert.ok(readFileSync(paths(home).stream('task-1')).length < 2500);
 });
 
 // ------------------------------------------------------------------------------------------------------- open question

@@ -16,7 +16,7 @@ const code = (expected) => (e) => e instanceof SomaError && e.code === expected;
 const config = { ...structuredClone(DEFAULTS), repos: { app: { path: '/abs/app', base_branch: 'develop', setup: '' } } };
 const T = 1_800_000_000_000;
 const task = (id, extra = {}) => ({ id, title: `Task ${id}`, repo: 'app', brief: 'Do it.', ...extra });
-const newRow = (id = 'cr-1', extra = {}) => validateTask(task(id, extra), config).row;
+const newRow = (id = 'task-1', extra = {}) => validateTask(task(id, extra), config).row;
 /** A row brought to `status` by the shortest legal way. */
 function rowIn(status) {
   const row = newRow();
@@ -31,22 +31,22 @@ function rowIn(status) {
 // ---------------------------------------------------------------------------------------------------------------- tasks
 
 test('a valid task becomes a queued row with every field of the contract', () => {
-  const { ok, row } = validateTask(task('cr-1', { verify_hint: 'npm test', source: { ref: 'BACKLOG.md:3' }, budget_class: 'research' }), config);
+  const { ok, row } = validateTask(task('task-1', { verify_hint: 'npm test', source: { ref: 'BACKLOG.md:3' }, budget_class: 'research' }), config);
   assert.equal(ok, true);
   assert.deepEqual(row, {
-    id: 'cr-1', title: 'Task cr-1', repo: 'app', brief: 'Do it.', verify_hint: 'npm test', base_branch: 'develop',
+    id: 'task-1', title: 'Task task-1', repo: 'app', brief: 'Do it.', verify_hint: 'npm test', base_branch: 'develop',
     source: { ref: 'BACKLOG.md:3' }, budget_class: 'research', caps: null,
     status: 'queued', reason: null, resume: false, parked_until: null, harness: null, verify_command: null, thread_id: null,
     worktree: null, branch: null, base_sha: null, setup_done: false, attempts: 0, not_before: null, nudges: 0, launched_at: null,
     question: null, gate_rounds: 0, gate_result: null, created: null, updated: null, started_at: null, finished_at: null,
   });
-  assert.equal(newRow('cr-2', { base_branch: 'release/2' }).base_branch, 'release/2');
-  assert.equal(newRow('cr-3', { verify_hint: '   ' }).verify_hint, null);
+  assert.equal(newRow('task-2', { base_branch: 'release/2' }).base_branch, 'release/2');
+  assert.equal(newRow('task-3', { verify_hint: '   ' }).verify_hint, null);
 });
 
 test('a bad task is refused with a reason a caller can act on', () => {
   const reason = (input) => validateTask(input, config).reason;
-  for (const id of ['CR-1', '../x', '', undefined, 'orch', 'fleet', 'watchdog', 'a'.repeat(65)]) assert.equal(reason(task(id)), 'invalid-id', String(id));
+  for (const id of ['TASK-1', '../x', '', undefined, 'orch', 'fleet', 'watchdog', 'a'.repeat(65)]) assert.equal(reason(task(id)), 'invalid-id', String(id));
   assert.equal(reason(task('a', { repo: 'other' })), 'unknown-repo');
   assert.equal(reason(task('a', { repo: 'constructor' })), 'unknown-repo');
   assert.equal(reason(task('a', { brief: 'x'.repeat(16385) })), 'brief-too-long');

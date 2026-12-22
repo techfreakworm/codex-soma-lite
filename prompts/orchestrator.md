@@ -75,7 +75,7 @@ the repo, not the backlog or this conversation. A brief says, in this order:
 
 Then call `soma_enqueue` with one row per task. If a row is skipped or refused, fix it or tell the operator.
 
-- `id`: short, lowercase and stable, like `task-1`. It names the branch, `soma/<id>`. A new attempt gets a new id.
+- `id`: short, lowercase and stable, like `export-csv`. It names the branch, `soma/<id>`. A new attempt gets a new id.
 - `repo`: the repo's key in the fleet config, not a path.
 - `base_branch`: the branch to start from.
 - `verify_hint`: one command, run from the top of the worktree, that fails while the task isn't done. The lead runs it,

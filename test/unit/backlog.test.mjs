@@ -9,17 +9,17 @@ const parse = (...lines) => parseBacklog(lines.join('\n'), { repo: 'app' });
 test('an open item becomes a task: id, title, the indented lines as brief, and the verify line', () => {
   const { tasks, errors } = parse(
     '# Backlog', '', 'Some words about it.', '',
-    '- [ ] cr-1: Fix the receipt total', '  Totals are off by one cent.', '', '  Done when `npm test` passes.', '  verify: npm test -- --grep "total"', '',
-    '- [ ] cr-2: Second',
-    '## Notes', 'cr-1 may touch money.ts.', '  This indented line belongs to the notes.',
+    '- [ ] task-1: Fix the receipt total', '  Totals are off by one cent.', '', '  Done when `npm test` passes.', '  verify: npm test -- --grep "total"', '',
+    '- [ ] task-2: Second',
+    '## Notes', 'task-1 may touch money.ts.', '  This indented line belongs to the notes.',
   );
   assert.deepEqual(errors, []);
   assert.deepEqual(tasks, [
     {
-      id: 'cr-1', title: 'Fix the receipt total', repo: 'app', brief: 'Fix the receipt total\n\nTotals are off by one cent.\n\nDone when `npm test` passes.',
+      id: 'task-1', title: 'Fix the receipt total', repo: 'app', brief: 'Fix the receipt total\n\nTotals are off by one cent.\n\nDone when `npm test` passes.',
       verify_hint: 'npm test -- --grep "total"', source: { kind: 'markdown', line: 5 },
     },
-    { id: 'cr-2', title: 'Second', repo: 'app', brief: 'Second', verify_hint: null, source: { kind: 'markdown', line: 11 } },
+    { id: 'task-2', title: 'Second', repo: 'app', brief: 'Second', verify_hint: null, source: { kind: 'markdown', line: 11 } },
   ]);
 });
 
@@ -54,11 +54,11 @@ test('other list marks, tabs and Windows line ends are understood', () => {
 
 test('every item that cannot be a task is reported with its line, and the others still count', () => {
   const { tasks, errors } = parse(
-    '- [ ] CR-1: Upper case', '  its brief', '- [ ] no id here', '- [ ] a: ', '- [ ] ok: Fine', '- [ ] ok: Again', '- [ ] b: Two gates', '  verify: one', '  verify: two', '- [ ] orch: Reserved',
+    '- [ ] TASK-1: Upper case', '  its brief', '- [ ] no id here', '- [ ] a: ', '- [ ] ok: Fine', '- [ ] ok: Again', '- [ ] b: Two gates', '  verify: one', '  verify: two', '- [ ] orch: Reserved',
   );
   assert.deepEqual(tasks.map((t) => t.id), ['ok']);
   assert.deepEqual(errors.map((e) => e.line), [1, 3, 4, 6, 9, 10]);
-  assert.match(errors[0].message, /CR-1/);
+  assert.match(errors[0].message, /TASK-1/);
   assert.match(errors[1].message, /- \[ \] id: title/);
   assert.match(errors[2].message, /title/);
   assert.match(errors[3].message, /ok.*line 5/);

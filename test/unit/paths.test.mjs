@@ -39,31 +39,31 @@ test('paths names every file of the state layout', () => {
   assert.equal(p.watchdog, '/r/state/watchdog.json');
   assert.equal(p.cursors, '/r/state/cursors.json');
   assert.equal(p.stream('fleet'), '/r/events/fleet.ndjson');
-  assert.equal(p.stream('cr-1'), '/r/events/cr-1.ndjson');
-  assert.equal(p.worktree('app', 'cr-1'), '/r/worktrees/app/cr-1');
-  assert.equal(p.log('cr-1'), '/r/logs/cr-1.log');
-  assert.equal(p.setupLog('cr-1'), '/r/logs/cr-1.setup.log');
+  assert.equal(p.stream('task-1'), '/r/events/task-1.ndjson');
+  assert.equal(p.worktree('app', 'task-1'), '/r/worktrees/app/task-1');
+  assert.equal(p.log('task-1'), '/r/logs/task-1.log');
+  assert.equal(p.setupLog('task-1'), '/r/logs/task-1.setup.log');
   assert.equal(p.digest('2026-12-22'), '/r/digests/2026-12-22.md');
 });
 
 test('paths.lead names every file of one lead, and paths.orch the same files for the orchestrator', () => {
-  const l = paths('/r').lead('cr-1');
+  const l = paths('/r').lead('task-1');
   assert.deepEqual(l, {
-    dir: '/r/leads/cr-1',
-    task: '/r/leads/cr-1/task.json',
-    instructions: '/r/leads/cr-1/instructions.md',
-    runner: '/r/leads/cr-1/runner.json',
-    runnerLock: '/r/leads/cr-1/runner.lock',
-    usage: '/r/leads/cr-1/usage.json',
-    mailbox: '/r/leads/cr-1/mailbox.ndjson',
-    mailboxLock: '/r/leads/cr-1/mailbox.lock',
-    delivered: '/r/leads/cr-1/delivered.json',
-    turns: '/r/leads/cr-1/turns.jsonl',
-    stderr: '/r/leads/cr-1/stderr.log',
-    gate: '/r/leads/cr-1/gate.json',
-    budgetTripped: '/r/leads/cr-1/BUDGET_TRIPPED',
-    stop: '/r/leads/cr-1/STOP',
-    tmp: '/r/leads/cr-1/tmp',
+    dir: '/r/leads/task-1',
+    task: '/r/leads/task-1/task.json',
+    instructions: '/r/leads/task-1/instructions.md',
+    runner: '/r/leads/task-1/runner.json',
+    runnerLock: '/r/leads/task-1/runner.lock',
+    usage: '/r/leads/task-1/usage.json',
+    mailbox: '/r/leads/task-1/mailbox.ndjson',
+    mailboxLock: '/r/leads/task-1/mailbox.lock',
+    delivered: '/r/leads/task-1/delivered.json',
+    turns: '/r/leads/task-1/turns.jsonl',
+    stderr: '/r/leads/task-1/stderr.log',
+    gate: '/r/leads/task-1/gate.json',
+    budgetTripped: '/r/leads/task-1/BUDGET_TRIPPED',
+    stop: '/r/leads/task-1/STOP',
+    tmp: '/r/leads/task-1/tmp',
   });
   const { orch } = paths('/r');
   assert.deepEqual(Object.keys(orch), Object.keys(l));
@@ -77,15 +77,15 @@ test('an id that is not a plain name never becomes a path', () => {
     assert.equal(isValidId(bad), false, String(bad));
     assert.throws(() => p.lead(bad), code('E_BAD_ID'), String(bad));
   }
-  for (const good of ['a', 'task-1', 'a'.repeat(64), 'orch-1', 'fleet2']) assert.equal(isValidId(good), true, good);
+  for (const good of ['a', 'export-csv', 'a'.repeat(64), 'orch-1', 'fleet2']) assert.equal(isValidId(good), true, good);
 });
 
 test('streams are lead ids or "fleet"; repo keys, log names and dates cannot escape their folder', () => {
   const p = paths('/r');
   assert.throws(() => p.stream('../x'), code('E_BAD_ID'));
   assert.throws(() => p.stream('orch'), code('E_BAD_ID'));
-  for (const bad of ['..', '.', 'a/b', '', '.git', '-x', null]) assert.throws(() => p.worktree(bad, 'cr-1'), code('E_BAD_ID'), String(bad));
-  assert.equal(p.worktree('My.App_2', 'cr-1'), '/r/worktrees/My.App_2/cr-1');
+  for (const bad of ['..', '.', 'a/b', '', '.git', '-x', null]) assert.throws(() => p.worktree(bad, 'task-1'), code('E_BAD_ID'), String(bad));
+  assert.equal(p.worktree('My.App_2', 'task-1'), '/r/worktrees/My.App_2/task-1');
   assert.throws(() => p.log('../x'), code('E_BAD_ID'));
   assert.throws(() => p.setupLog('../x'), code('E_BAD_ID'));
   assert.equal(p.log('watchdog'), '/r/logs/watchdog.log');

@@ -193,6 +193,21 @@ test('trailers are allowed when forbid_trailers is off', needsTmux, async (t) =>
   await fleet.until('a', 'done');
 });
 
+test('commits that a lead merges from a remote branch stay as they are, and are not held against it', needsTmux, async (t) => {
+  const fleet = createFleet(t, { repo: { sign: true }, leads: { a: [[started, harness(), change('a'), { sh: 'git merge -q --no-edit origin/main' }, change('b'), completed()]] } });
+  const { git, head } = fleet.repo;
+  const theirs = git('commit-tree', `${head}^{tree}`, '-p', head, '-m', `feat: by somebody else\n\n${TRAILER}`); // not signed either
+  git('update-ref', 'refs/remotes/origin/main', theirs);
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'done');
+  assert.equal(fleet.events('GATE_FAILED').length, 0);
+  const log = git('log', '--format=%G? %H %s', `${head}..soma/a`).split('\n');
+  assert.ok(log.includes(`N ${theirs} feat: by somebody else`), 'the very same commit, not a signed copy');
+  assert.equal(log.filter((line) => line.startsWith('G ')).length, 3, log.join('\n'));
+  assert.equal(log.length, 4);
+});
+
 test('trailers that were on the base branch already are not the lead\'s', needsTmux, async (t) => {
   const fleet = createFleet(t, { leads: { a: [[started, harness(), change('a'), completed()]] } });
   fleet.repo.head = fleet.repo.commit({ 'old.txt': 'old\n' }, `feat: old\n\n${TRAILER}`);

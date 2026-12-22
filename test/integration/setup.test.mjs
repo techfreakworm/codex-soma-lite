@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { needsTmux } from '../helpers.mjs';
+import path from 'node:path';
+import { needsTmux, waitFor } from '../helpers.mjs';
 import { ask, change, completed, createFleet, goodTurn, harness, started } from './support.mjs';
 
 const failedSetup = async (fleet, id = 'a') => {
@@ -60,6 +61,36 @@ test('a setup that failed can be tried again, on a clean tree', needsTmux, async
   assert.equal(fleet.codex.invocations({ lead: 'a' })[0].command, 'exec', 'there was no thread to resume');
   assert.deepEqual(fleet.commits('a'), ['feat: add a']);
 });
+
+test('a setup command that is added after a lead has worked never runs', needsTmux, async (t) => {
+  const settings = {};
+  const fleet = createFleet(t, {
+    config: { blocked_slot_minutes: 0.005 }, // so that the second turn belongs to a second runner
+    settings, leads: { a: [[started, harness(), ask('Go on?')], [{ hold: 'seen' }, change('a'), completed()]] },
+  });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'parked');
+  settings.setup = 'touch "$HOME/setup-ran"';
+  fleet.configure();
+  await fleet.cli(['answer', 'a', 'yes']);
+  await waitFor(() => fleet.codex.invocations({ lead: 'a' }).length === 2, { timeout: 30_000, what: () => `the second turn\n${fleet.describe()}` });
+  const { stdout } = await fleet.cli(['status']);
+  fleet.codex.release('seen');
+  await fleet.until('a', 'done');
+  assert.ok(!fs.existsSync(path.join(fleet.world.userHome, 'setup-ran')), 'it runs outside the sandbox, and the scripts it calls may be the lead\'s by now');
+  for (const [where, text] of Object.entries({ status: stdout, log: fs.readFileSync(fleet.file('logs/a.log'), 'utf8') })) assert.match(text, /setup command was added after/, where);
+});
+
+for (const [what, settings] of [['internet', { internet: true, hosts: ['files.example.org'] }], ['web search', { web_search: true }]]) {
+  test(`no fleet starts with ${what} on, as long as it is not proven that keys are safe`, async (t) => {
+    const fleet = createFleet(t, { settings });
+    const { code, stderr } = await fleet.cli(['up'], { expect: null });
+    assert.notEqual(code, 0);
+    assert.match(stderr, /repos\.app\.(internet|web_search).*Keychain/s);
+    assert.ok(!fs.existsSync(fleet.file('state/watchdog.json')));
+  });
+}
 
 test('a branch that exists already, or a base that does not, fails the task and touches nothing', needsTmux, async (t) => {
   const fleet = createFleet(t, { leads: { a: [goodTurn('a')], b: [goodTurn('b')] } });

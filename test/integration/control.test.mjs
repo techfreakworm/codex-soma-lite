@@ -2,6 +2,7 @@
 // docs/plan.md §4.2, §4.4, §5.5.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isAlive, needsTmux, sleep } from '../helpers.mjs';
@@ -123,6 +124,19 @@ test('a turn that stays silent for stall_minutes raises STALLED once and goes on
   assert.equal(fleet.row('a').status, 'running', 'it may be a long build, so nothing is stopped');
   fleet.codex.release('long-build');
   await fleet.until('a', 'done');
+});
+
+test('a server that a lead left running ends with the lead, and what the operator runs in the worktree does not', needsTmux, async (t) => {
+  const fleet = createFleet(t, { leads: { a: [[started, harness(), { sh: 'nohup linger server > /dev/null 2>&1 &' }, { hold: 'look' }, change('a'), completed()]] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  const server = await fleet.lingering('server');
+  const operator = spawn('linger', ['operator'], { cwd: fleet.worktree('a'), env: fleet.world.env, stdio: 'ignore' });
+  t.after(() => operator.kill('SIGKILL'));
+  fleet.codex.release('look');
+  await fleet.until('a', 'done');
+  assert.ok(!isAlive(server.pid), 'nobody else would ever end it');
+  assert.equal(operator.exitCode ?? operator.signalCode, null, 'somebody may be looking at the work');
 });
 
 test('ERROR ends the task, and the operator hears what it takes to go on', needsTmux, async (t) => {

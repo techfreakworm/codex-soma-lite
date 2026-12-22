@@ -114,7 +114,7 @@ stays in `$TMPDIR` or only in your reply. After COMPLETED the watchdog checks fo
 1. `git log {{BASE_SHA}}..` shows at least one commit.
 2. `git status --porcelain` prints nothing: no uncommitted change, and no untracked file that git doesn't ignore.
 3. No commit message on the branch has a `Co-Authored-By` or "Generated with" line.
-4. The verify command passes on that last commit. The watchdog runs it in a sandbox too.
+4. The verify command passes with what is committed. What you built or installed by hand, ignored by git, isn't there then.
 
 Then file COMPLETED and end your turn. If a check fails, you are resumed once with the exact reasons: fix them, commit,
 and file COMPLETED again. A second failure marks the task failed. The payload:

@@ -56,6 +56,7 @@ test('paths names every file of the state layout', () => {
   assert.equal(p.fleetLock, '/r/state/fleet.lock');
   assert.equal(p.lease, '/r/state/orch.lease');
   assert.equal(p.queuePaused, '/r/state/queue.paused');
+  assert.equal(p.halt, '/r/state/halted.json');
   assert.equal(p.backpressure, '/r/state/backpressure.json');
   assert.equal(p.watchdog, '/r/state/watchdog.json');
   assert.equal(p.cursors, '/r/state/cursors.json');
@@ -82,6 +83,8 @@ test('paths.lead names every file of one lead, and paths.orch the same files for
     turns: '/r/leads/task-1/turns.jsonl',
     stderr: '/r/leads/task-1/stderr.log',
     gate: '/r/leads/task-1/gate.json',
+    setupFiles: '/r/leads/task-1/setup-files.json',
+    aside: '/r/leads/task-1/aside',
     budgetTripped: '/r/leads/task-1/BUDGET_TRIPPED',
     stop: '/r/leads/task-1/STOP',
     tmp: '/r/leads/task-1/tmp',

@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { BUS } from '../lib/agent.mjs';
+import { putBack } from '../lib/aside.mjs';
 import { parseBacklog } from '../lib/backlog.mjs';
 import { createControls } from '../lib/bus.mjs';
 import { plain, run, sweep } from '../lib/codex.mjs';
@@ -663,7 +664,11 @@ async function clean(args) {
       const { config } = loadConfig(p.home);
       return { tmp: p.lead(id).tmp, env, limits: await limitsOf(p.home, config, config.repos[row.repo], { env, common: tree.common }) };
     };
-    await discard(tree, { alsoBranch, force, sandbox: force ? null : await look(), ours: row.gate_result?.verify_files ?? [] });
+    const sandbox = force ? null : await look();
+    const { aside } = p.lead(id);
+    if (sandbox) await putBack(tree, { aside, sandbox }); // of a check that was cut short: it is the lead's work as well
+    await discard(tree, { alsoBranch, force, sandbox, ours: row.gate_result?.verify_files ?? [] });
+    rmSync(aside, { recursive: true, force: true });
     updateFleet(p.home, (fleet) => { Object.assign(getRow(fleet, id), { worktree: null, ...(alsoBranch && { branch: null, base_sha: null }) }); });
   }, { timeoutMs: 2000 });
   say(`removed the worktree of ${id}. ${alsoBranch ? `Its branch ${row.branch} is gone too` : `Its branch ${row.branch} stays`}`);

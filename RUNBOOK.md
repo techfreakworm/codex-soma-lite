@@ -43,7 +43,7 @@ you about the rest. Give it more instructions at any time: `codex-soma tell "Pre
 |---|---|
 | id | lower-case letters, digits and `-`, starting with a letter. It names the branch. A second attempt needs a new id |
 | brief | everything the lead has to know. It gets this text and the repository, not your backlog or your notes |
-| `verify:` | one command that fails while the task isn't done. It runs without network, even if the repository has internet on, in a checkout where only your `setup` command has run. Without it the lead proposes one, and the digest says so |
+| `verify:` | one command that fails while the task isn't done. It runs without network, even if the repository has internet on, and sees only what is committed and what your `setup` command has made. So it has to build whatever it needs. Without it the lead proposes one, and the digest says so |
 
 Finished items (`- [x]`) are skipped. A JSON file can say more. This task builds on the branch of another one:
 
@@ -62,7 +62,8 @@ that conflict.
 
 **When is a task done?** When the lead says so and all of this holds: there is a commit on its branch, the worktree is
 clean, no commit message has a co-author or "Generated with" line, and the verify command passes. If something is missing,
-the lead gets one more round with the exact reasons. If you do want such lines in commit messages, set
+the lead gets one more round with the exact reasons. Files that the check ran
+without, because git ignores them and nobody else would have them, are among those. If you do want such lines in commit messages, set
 `"forbid_trailers": false`.
 
 If your git signs commits (`commit.gpgsign`), the commits of a lead are signed after these checks, with your key and

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRepo, isAlive, waitFor, world } from '../helpers.mjs';
 import { run } from '../../lib/codex.mjs';
+import { recordSetup } from '../../lib/aside.mjs';
 import { DEFAULTS, loadConfig } from '../../lib/config.mjs';
 import { enqueue, getRow, readFleet, updateFleet } from '../../lib/fleet.mjs';
 import { readJson, writeJsonAtomic } from '../../lib/fsutil.mjs';
@@ -154,16 +155,40 @@ test('a check that something else ended is not a failure of the lead', async () 
   assert.match(task.gate().message, /SIGKILL/);
 });
 
+test('a check does not count what only lies there, says so, and leaves the lead everything', async () => {
+  const task = await completing({ verify_hint: 'cat node_modules/dep && cat build/result' });
+  fs.writeFileSync(path.join(task.tree.dir, '.gitignore'), 'build/\nnode_modules/\n');
+  await task.git('add', '.');
+  await task.git('commit', '-qm', 'feat: ignore');
+  for (const dir of ['node_modules', 'build']) fs.mkdirSync(path.join(task.tree.dir, dir));
+  fs.writeFileSync(path.join(task.tree.dir, 'node_modules/dep'), 'from setup\n');
+  await recordSetup(task.tree, paths(world.home).lead(task.id).setupFiles);
+  fs.writeFileSync(path.join(task.tree.dir, 'build/result'), 'made by hand\n');
+  await runGate({ home: world.home, id: task.id });
+  const { pass, reasons, verify } = task.gate();
+  assert.deepEqual([pass, verify.status, reasons.length], [false, 'fail', 1], reasons.join());
+  assert.match(reasons[0], /from setup[\s\S]*ran without[\s\S]*\n {2}build\/result$/, 'the lead has to know why it works for the lead and not here');
+  assert.equal(fs.readFileSync(path.join(task.tree.dir, 'build/result'), 'utf8'), 'made by hand\n');
+  await task.git('add', '-f', 'build/result');
+  await task.git('commit', '-qm', 'feat: result');
+  await runGate({ home: world.home, id: task.id });
+  assert.equal(task.gate().pass, true);
+});
+
 test('checks that are interrupted count for nothing', async () => {
   const note = path.join(world.dir, 'check.pid');
   const task = await completing({ verify_hint: `[ -e ${note} ] || { echo $$ > ${note}; sleep 60; }` });
   await task.work('one.txt');
+  fs.appendFileSync(path.join(task.tree.common, 'info/exclude'), '*.log\n');
+  fs.writeFileSync(path.join(task.tree.dir, 'by-hand.log'), '');
   writeJsonAtomic(paths(world.home).lead(task.id).gate, { state: 'starting', round: 1, launched_at: null, tries: 2, at: 1 });
   const stop = new AbortController();
   const running = runGate({ home: world.home, id: task.id, signal: stop.signal });
   const command = await waitFor(() => fs.existsSync(note) && Number(fs.readFileSync(note, 'utf8')), { what: 'the check' });
+  assert.ok(!fs.existsSync(path.join(task.tree.dir, 'by-hand.log')));
   stop.abort();
   await running;
+  assert.ok(fs.existsSync(path.join(task.tree.dir, 'by-hand.log')), 'and it has put everything back');
   assert.deepEqual([task.gate().state, task.gate().tries, isAlive(command)], ['stopped', 1, false], 'it was not the third try, but none');
   const { halt } = paths(world.home);
   writeJsonAtomic(halt, {});
@@ -206,6 +231,18 @@ test('the check puts the git folder back before anything looks at it', async () 
   await runGate({ home: world.home, id: task.id });
   assert.equal(task.gate().state, 'done', task.gate().message);
   assert.equal(fs.readFileSync(path.join(task.tree.gitdir, 'commondir'), 'utf8'), '../..\n');
+});
+
+test('without its repository in the settings nobody knows the limits of a lead, so nothing is run', async () => {
+  const note = path.join(world.dir, 'ran-anyway');
+  const task = await completing({ verify_hint: `touch ${note}` });
+  await task.work('one.txt');
+  const settings = readJson(paths(world.home).config);
+  const { [`app${made}`]: gone, ...repos } = settings.repos;
+  writeJsonAtomic(paths(world.home).config, { ...settings, repos: { ...repos, renamed: gone } });
+  await runGate({ home: world.home, id: task.id });
+  assert.deepEqual([task.gate().state, fs.existsSync(note)], ['error', false]);
+  assert.match(task.gate().message, new RegExp(`no repository "app${made}"`));
 });
 
 test('a gate that cannot run says why instead of vanishing', async () => {

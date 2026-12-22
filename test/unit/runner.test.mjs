@@ -125,7 +125,9 @@ const lib = (name) => new URL(`../../lib/${name}.mjs`, import.meta.url).href;
 fs.writeFileSync(path.join(world.bin, 'codex.mjs'), `
 import fs from 'node:fs'; import { execFileSync } from 'node:child_process';
 import { appendEvent } from ${JSON.stringify(lib('events'))};
-const argv = process.argv.slice(2); const home = ${JSON.stringify(world.home)}; const id = argv.join(' ').match(/CODEX_SOMA_LEAD_ID="([^"]+)"/)[1];
+const argv = process.argv.slice(2);
+if (argv[0] === 'sandbox') { const at = argv.indexOf('--'); execFileSync(argv[at + 1], argv.slice(at + 2), { stdio: 'inherit' }); process.exit(0); }
+const home = ${JSON.stringify(world.home)}; const id = argv.join(' ').match(/CODEX_SOMA_LEAD_ID="([^"]+)"/)[1];
 const dir = ${JSON.stringify(world.dir)} + '/play-' + id; const n = fs.readdirSync(dir).filter((f) => f.startsWith('argv')).length;
 fs.writeFileSync(dir + '/argv' + n + '.json', JSON.stringify({ argv, env: process.env, cwd: process.cwd() }));
 const turns = JSON.parse(fs.readFileSync(dir + '/script.json', 'utf8')); const steps = turns[Math.min(n, turns.length - 1)];
@@ -148,7 +150,7 @@ emit({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens:
 `);
 fs.writeFileSync(path.join(world.bin, 'codex'), `#!/bin/sh\nexec ${process.execPath} ${path.join(world.bin, 'codex.mjs')} "$@"\n`, { mode: 0o755 });
 
-// This codex has no sandbox, so nothing can be denied; test/unit/sandbox.test.mjs and the contract tests are about that.
+// This codex runs commands without a sandbox, so nothing can be denied; test/unit/sandbox.test.mjs and the contract tests are about that.
 const FAST = { deny_read: false, meter_interval_s: 0.05, mailbox_poll_ms: 20, stop_grace_s: 1, retry_delays_s: [0.02, 0.02], blocked_slot_minutes: 5, usage_limit_fallback_s: 60 };
 const DONE = { file: { type: 'COMPLETED', payload: { summary: 's' } } };
 const ASK = { file: { type: 'NEEDS_INPUT', payload: { question_id: 'q1', question: 'Which?' } } };
@@ -344,6 +346,20 @@ function slowSetup() {
   return { setup: `[ -e ${note} ] || { echo $$ > ${note}; sleep 60; }`, pid: () => waitFor(() => fs.existsSync(note) && Number(fs.readFileSync(note, 'utf8')), { what: 'the setup command' }) };
 }
 
+test('what setup has made is written down, and what a check had put aside is back before a lead goes on', async () => {
+  const lead = play([[DONE], [DONE]], { repoSettings: { setup: 'mkdir node_modules && echo x > node_modules/dep' } });
+  fs.appendFileSync(path.join(lead.repo.dir, '.git/info/exclude'), 'node_modules/\n*.log\n');
+  assert.equal(await lead.start(), 'completing');
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(lead.files.setupFiles, 'utf8')).files), ['node_modules/dep']);
+  // A check that was killed in the middle, and then a fix round.
+  fs.mkdirSync(path.join(lead.files.aside, 'files'), { recursive: true });
+  fs.writeFileSync(path.join(lead.files.aside, 'files/draft.log'), 'mine\n');
+  fs.writeFileSync(path.join(lead.files.aside, 'list'), 'draft.log\0');
+  updateFleet(world.home, (fleet) => { transition(getRow(fleet, lead.id), 'running', { now: Date.now() + 5 }); });
+  await lead.start();
+  assert.equal(fs.readFileSync(path.join(lead.row().worktree, 'draft.log'), 'utf8'), 'mine\n');
+});
+
 test('a shutdown ends the setup command, and no turn starts after it', async () => {
   const { setup, pid } = slowSetup();
   const lead = play([[DONE]], { repoSettings: { setup } });
@@ -377,7 +393,7 @@ test('a lead that is started into a halted fleet does nothing, and goes on later
 });
 
 test('a lead does not start when its codex would let it read the keys', async () => {
-  const lead = play([[DONE]], { settings: { deny_read: [] } }); // the built-in list, with a codex that can't even be asked
+  const lead = play([[DONE]], { settings: { deny_read: [] } }); // the built-in list
   assert.equal(await lead.start(), 'failed');
   const [[type, { reason, message }]] = lead.fleetEvents();
   assert.deepEqual([type, reason], ['SETUP_FAILED', 'sandbox'], message);

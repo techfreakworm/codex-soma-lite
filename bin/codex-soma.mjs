@@ -217,7 +217,8 @@ async function doctor(args) {
     add('FAIL', 'settings', e.message);
   }
   if (config && version) for (const line of await checkModels(config, loggedIn)) add(...line);
-  if (config && version) add(...await checkKeys(p.home, config));
+  if (config && version) add(...await checkKeys('keys', p.home, config));
+  for (const [key, repo] of Object.entries(version ? config?.repos ?? {} : {})) if (repo.internet || repo.home === 'closed') add(...await checkKeys(`keys of ${key}`, p.home, config, repo));
   if (config && Object.keys(config.repos).length === 0) add('warn', 'repos', `none named in ${p.config}, so nothing can be queued`);
   for (const [key, repo] of Object.entries(config?.repos ?? {})) add(...await checkRepo(key, repo));
 
@@ -259,14 +260,14 @@ async function checkModels({ lead, orch, repos }, loggedIn) {
 }
 
 /** Codex doesn't say when it ignores a rule, so the lock is tried. */
-async function checkKeys(home, config) {
-  const limits = await limitsOf(home, config, undefined, { env });
-  if (limits.denied.length === 0) return ['warn', 'keys', 'deny_read is false, so leads can read everything that you can, keys and logins included'];
+async function checkKeys(name, home, config, repo) {
+  const limits = await limitsOf(home, config, repo, { env });
+  if (limits.denied.length === 0 && !limits.closed) return ['warn', name, 'deny_read is false, so leads can read everything that you can, keys and logins included'];
   try {
     const open = await stillReadable(limits, { dir: home, tmp: join(home, 'state', 'tmp'), env });
-    return open.length === 0 ? ['ok', 'keys', 'closed to leads, and tried'] : ['FAIL', 'keys', `leads could read ${open.join(', ')}. No lead starts like that`];
+    return open.length === 0 ? ['ok', name, 'closed to leads, and tried'] : ['FAIL', name, `leads could read ${open.join(', ')}. No lead starts like that`];
   } catch (e) {
-    return ['FAIL', 'keys', e.message];
+    return ['FAIL', name, e.message];
   }
 }
 

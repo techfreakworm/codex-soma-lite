@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CLI, createRepo, createWorld, needsTmux, sleep, waitFor } from '../helpers.mjs';
 import { run } from '../../lib/codex.mjs';
+import { loadConfig } from '../../lib/config.mjs';
 import { appendEvent, readStream } from '../../lib/events.mjs';
 import { getRow, readFleet, updateFleet } from '../../lib/fleet.mjs';
 import { pidStart, readJson, writeJsonAtomic } from '../../lib/fsutil.mjs';
@@ -232,6 +233,14 @@ test('doctor finds what would strand a lead', async (t) => {
   assert.match((await s.cli('doctor')).out, /note +AGENTS\.md[\s\S]*note +rules/);
   writeJsonAtomic(s.p.config, { deny_read: false, repos: { app: { path: s.repo.dir } } });
   assert.match((await s.cli('doctor')).out, /warn +keys .*everything that you can/);
+  const calls = () => fs.readFileSync(path.join(s.w.dir, 'codex-calls'), 'utf8').split('\n').filter((line) => line.startsWith('["sandbox"'));
+  const before = calls().length;
+  writeJsonAtomic(s.p.config, { repos: { app: { path: s.repo.dir, home: 'closed' }, usual: { path: s.repo.dir } } });
+  if (loadConfig(s.w.home).config.repos.app.home === 'closed') { // for as long as the settings don't know the word
+    const closed = await s.cli('doctor');
+    assert.match(closed.out, /ok +keys +closed to leads, and tried\n.*ok +keys of app +closed to leads, and tried/);
+    assert.deepEqual([calls().length - before, calls().at(-1).includes(':minimal')], [2, true]);
+  }
   writeJsonAtomic(s.p.config, { repos: { app: { path: s.repo.dir, web_search: true } } });
   assert.match((await s.cli('doctor')).out, /ok +repo app .*web search on/);
   writeJsonAtomic(s.p.config, { repos: { app: { path: s.repo.dir, internet: true, hosts: ['a.org'] } } });

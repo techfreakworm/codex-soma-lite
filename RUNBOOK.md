@@ -214,7 +214,8 @@ of Codex and Claude, keychains, browser data, shell histories, and the `.env` fi
 "deny_read": ["~/work/contracts", "~/**/*.pem"]
 ```
 
-`codex-soma doctor` tries whether the list holds. `"deny_read": false` switches it off, and then leads can read whatever
+A pattern also closes files in the leads' own worktrees, for example `~/**/.env`. `codex-soma doctor` tries whether the
+list holds. `"deny_read": false` switches it off, and then leads can read whatever
 you can.
 
 ## Updating Codex

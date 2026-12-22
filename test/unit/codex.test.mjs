@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createWorld, isAlive, needsTmux, sleep, waitFor, world } from '../helpers.mjs';
 import {
-  classifyFailure, descendants, endLeftovers, isThreadId, leadArgv, leadEnv, orchArgv, orphansIn, parseEvent, renderEvent, run, runCodex,
+  classifyFailure, descendants, endLeftovers, isThreadId, leadArgv, leadEnv, orchArgv, orphansIn, parseEvent, processDeps, renderEvent, run, runCodex,
   sweep, tomlString, tomlValue,
 } from '../../lib/codex.mjs';
 
@@ -266,6 +266,8 @@ test('orphans are found by the folder they work in, and only the lead\'s own', n
   assert.deepEqual(await found({ since: 0, until: since - 2000 }), [early], 'and only what was started in that time');
   assert.deepEqual(await found({ since: 0, until: 1 }), []);
 
+  const nameless = { ...processDeps, whereabouts: async (pids) => Object.fromEntries(Object.entries(await processDeps.whereabouts(pids)).map(([pid, { cwd }]) => [pid, { cwd }])) };
+  assert.ok(!(await orphansIn(tree, { since, until: Date.now() }, nameless)).some(({ pid }) => pid === editor), 'the name in ps will do when there is no other');
   const ended = await endLeftovers({ dir: tree, since, until: Date.now(), known: [] });
   await waitFor(() => !isAlive(top) && !isAlive(sub), { what: 'both to end' });
   assert.ok(isAlive(early) && isAlive(child.pid) && isAlive(editor));

@@ -4,9 +4,9 @@
     "shape": "bounded",
     "when": "small, crisp, low-risk; one pass is plausible",
     "iteration": { "mode": "single-pass" },
-    "verify": { "kind": "mechanical-or-self-review" },
+    "verify": { "kind": "mechanical" },
     "stop_conditions": [
-      "the verify command passes on the last commit, or with no command a full re-read of the diff finds nothing left to fix: file COMPLETED",
+      "the lead runs the verify command in full on the last commit and it passes: file COMPLETED, and the watchdog re-runs it",
       "the verify command still fails after two fixes: supersede with H2, H3 or H4 rather than grinding",
       "budget class exhausted"
     ],
@@ -53,7 +53,7 @@
     "iteration": { "mode": "rounds", "max_iterations": 3 },
     "verify": { "kind": "self-review" },
     "stop_conditions": [
-      "a full re-read of the diff against the brief raises no objection, and the verify command passes if there is one: file COMPLETED",
+      "a full re-read of the diff against the brief raises no objection and the verify command passes: file COMPLETED",
       "3 rounds with objections still open: soma_ask with the objections verbatim",
       "an objection only the operator can settle: soma_ask, do not argue it away",
       "budget class exhausted"
@@ -85,7 +85,7 @@
     "iteration": { "mode": "single-pass" },
     "verify": { "kind": "self-review" },
     "stop_conditions": [
-      "every question the brief asks is answered in a committed file, with a source per claim",
+      "every question the brief asks is answered in a committed file, with a source per claim, and the verify command passes: file COMPLETED",
       "every claim was checked against its source again before COMPLETED",
       "no production file was changed: a spike that edits code is the wrong harness",
       "budget class exhausted"

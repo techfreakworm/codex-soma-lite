@@ -16,9 +16,9 @@ test('no code can switch off the sandbox, approvals or hook trust', () => {
 });
 
 test('no code pushes, merges, fetches or opens a pull request', () => {
-  // As an argument of a command, and as part of a shell line.
+  // As an argument of a command, and as part of a shell line. `git merge-base` only looks something up.
   assert.deepEqual(offenders(/['"`](push|merge|rebase|fetch)['"`]|\bgit\b.*['"`]pull['"`]/), []);
-  assert.deepEqual(offenders(/['"`]gh['"`]|\bgit (push|merge|rebase|fetch|pull)\b/), []);
+  assert.deepEqual(offenders(/['"`]gh['"`]|\bgit (push|merge|rebase|fetch|pull)(?![\w-])/), []);
 });
 
 test('nothing has to be installed', () => {

@@ -296,6 +296,7 @@ Steps 3 and 4 happen only before the first turn. A `setup` that the operator add
 - The runner enforces the budget itself, with the same function as the watchdog, so a lead has a breaker even when the watchdog is down.
 - After every resume the `thread.started` id must equal the row's. `exec resume` with something that is not a UUID exits 0 and silently starts an empty thread (OFFLINE).
 - **Stopping codex:** SIGINT, up to 10 s, SIGKILL, then kill every recorded child whose pid and start time still match. The runner refreshes that list on every meter pass. What had only just started is found another way: a command has its own session, so without its codex it is an orphan that works in the worktree. Only our own user's orphans count, only from that runner's lifetime, never tmux and never a process above ours. The same search runs when a lead leaves and after a check, because a program that detached itself outlives its turn (OFFLINE). The runner also remembers that it stopped codex: after SIGINT the exit code is 1, with neither `turn.failed` nor `turn.completed` (OFFLINE).
+- Codex runs in a session of its own. When its runner dies, it goes on until it next prints an event, and then ends with exit code 101 (OFFLINE). So the next runner stops the recorded codex, and what it started, before it resumes the thread.
 - Resuming after any of these signals in the middle of a command works; the model sees that call as aborted. Codex refuses a second process on a live thread ("already has an active writer") (both OFFLINE).
 
 ### 4.5 Completion gate
@@ -427,7 +428,7 @@ HARNESS is refused, naming the field, when the id is unknown or disabled (H5), t
 | LEAD_FAILED | runner | `class`★ `message`★ | urgent |
 | KILLED, RESUMED | CLI, orch bus | `by`★ `reason` or `note` | batched |
 | DEMOTED | whoever takes the lease | `from`★ `to`★ `seq`★ | batched |
-| METER_BLIND | runner | `thread_id`★ | batched |
+| METER_BLIND | runner | `thread_id`★ `note` | batched |
 | WATCHDOG_ERROR | watchdog | `phase`★ `error`★ | batched, with toast |
 | FLEET_DRAINED | watchdog | `counts`★ | urgent |
 
@@ -499,7 +500,7 @@ requests    = number of token_usage_record lines
 active_min  = sum of codex process run times, without the time the machine slept
 ```
 
-The rollout is `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<thread_id>.jsonl`. If there is none while a turn runs, use `turn.completed.usage` (also cumulative) and emit METER_BLIND once. Never report zero silently.
+The rollout is `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<thread_id>.jsonl`. If there is none while a turn runs, use `turn.completed.usage` (also cumulative) and emit METER_BLIND once, which says that this number is late, and too low after a crash: after a SIGKILL and a resume it misses the killed turn's last request, while the rollout stays right (OFFLINE). Never report zero silently.
 
 **Budget verdict:** `pct = max(est_tokens / tokens, requests / requests_cap, active_min / active_cap)`, ignoring caps set to 0. The caps come from the row's own raised caps, else the harness's class, else the enqueued `budget_class`, else `standard`. A class with all three off is refused at load.
 

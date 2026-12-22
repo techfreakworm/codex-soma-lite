@@ -234,6 +234,7 @@ test('a lead that says nothing is nudged and then parked', async () => {
   assert.match(promptOf(lead.call(2)), /ended without COMPLETED/);
   // This codex wrote no rollout, so the meter says once that it is guessing.
   assert.deepEqual(lead.fleetEvents().map(([type]) => type), ['METER_BLIND', 'STALLED', 'PARKED']);
+  assert.match(lead.fleetEvents()[0][1].note, /too low after a crash/);
 });
 
 test('the budget stops a turn, warns before, and is only announced once', async () => {

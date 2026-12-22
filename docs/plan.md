@@ -230,7 +230,7 @@ codex exec [resume <thread_id>] --json --ignore-user-config --ignore-rules \
 | env | only `HOME PATH SHELL USER LOGNAME LANG TERM`, `CODEX_HOME` if set, and `TMPDIR=<root>/leads/<id>/tmp` |
 | `<gitdir>`, `<common>` | asked from git once, right after `git worktree add`, and recorded in `tree.json`; git renames duplicates, so the path is never built. Never asked from the worktree again: a forged answer would also widen the sandbox of the next turn |
 | writable in `<gitdir>` | `index(.lock)`, `HEAD.lock`, `logs/HEAD`, `COMMIT_EDITMSG`, `ORIG_HEAD(.lock)`, `AUTO_MERGE(.lock)`, `MERGE_HEAD`, `MERGE_MODE`, `MERGE_MSG(.lock)`, `SQUASH_MSG`, `CHERRY_PICK_HEAD(.lock)`, `REVERT_HEAD(.lock)`: enough to commit, amend, reset, merge, revert and cherry-pick. Not `HEAD`, so a lead can't leave its branch; not `commondir`, `gitdir`, `config.worktree` or anything new. `git commit <file>`, stash and rebase need more and fail (OFFLINE) |
-| writable in `<common>` | `refs/heads/soma/<id>(.lock)`, its log, `objects` without `objects/pack` and `objects/info`, and `lfs` where Git LFS is used. The operator's `git push` takes large files from there |
+| writable in `<common>` | `refs/heads/soma/<id>(.lock)`, its log, `objects` without `objects/pack` and `objects/info`, and `lfs` where Git LFS is used. The operator's `git push` takes large files from there. Also `packed-refs.lock`, but not `packed-refs`: without it git can't end a cherry-pick, and gives its author to the next commits (OFFLINE) |
 | git settings for the lead's shell | `gc.auto=0`, `maintenance.auto=false`, `core.fsmonitor=false`: a lead must not tidy up the operator's repository. `commit.gpgsign=false`, `tag.gpgsign=false`: it can't read the key (§4.5) |
 | permission profile | it replaces `sandbox_mode` and the writable roots, and has to be passed on every resume. What is in it: §7 |
 | internet | `network={enabled=true,mode="limited",domains={"<host>"="allow",…}}`, always with `--enable network_proxy`. Without the proxy codex ignores the list and lets everything out, local sockets included (OFFLINE). `leadArgv` and `orchArgv` refuse to build anything else |
@@ -484,6 +484,7 @@ One tick every `tick_ms`, single instance by lock. Every phase is fast: it reads
 | 6 | limits | freeze or thaw admission |
 | 7 | admit | one row per tick if not paused, not frozen, a slot is free and the stagger has passed |
 | 8 | settle | nothing queued or active → FLEET_DRAINED once, digest file |
+| 8b | locks | `packed-refs.lock` in a repository with leads, unchanged for a minute of ticks → removed. A lead's git that was killed can leave it behind, and the operator's git would wait for it for ever |
 | 9 | notify | toasts per §5.4, from its own cursor; finished tasks batched over `toast_batch_s` |
 
 **Revive.** LEAD_DEAD, then relaunch after 60, 300 and 900 s; the fourth death is GAVE_UP and `failed`. A death while `running` uses an attempt; one while `waiting` does not. The new runner resumes the recorded thread; with none yet, it starts from step 1 of 4.3.

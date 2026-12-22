@@ -565,3 +565,25 @@ test('a notification is shown once, also while nothing can be written down', asy
   await s.tick(1000);
   assert.equal(s.toasts.filter(({ title }) => /a needs an answer/.test(title)).length, 2);
 });
+
+test('a lock that a killed lead left in the repository is removed, but none that anybody may hold', async (t) => {
+  const s = scene(t, ['a']);
+  const common = path.join(path.dirname(s.home), 'repo.git');
+  fs.mkdirSync(common);
+  const lock = path.join(common, 'packed-refs.lock');
+  s.set('a', 'done', { worktree: '/w/a' });
+  writeJsonAtomic(path.join(s.p.lead('a').dir, 'tree.json'), { common });
+  const ticks = async (n, ms = 5000) => { for (let i = 0; i < n; i += 1) await s.tick(ms); };
+  fs.writeFileSync(lock, '');
+  await ticks(10);
+  assert.ok(fs.existsSync(lock), 'git needs it for a moment');
+  await s.tick(8 * 60 * MIN);
+  assert.ok(fs.existsSync(lock), 'while the machine slept, so did whoever holds it');
+  fs.rmSync(lock);
+  await ticks(1);
+  fs.writeFileSync(lock, '');
+  await ticks(10);
+  assert.ok(fs.existsSync(lock), 'another one, by somebody who is at work');
+  await ticks(5);
+  assert.ok(!fs.existsSync(lock));
+});

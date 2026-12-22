@@ -110,11 +110,13 @@ test('a lead may write its own ref and what a commit needs, but no file that say
   const roots = writableRoots(where);
   for (const name of [
     'worktrees/task-1/index', 'worktrees/task-1/index.lock', 'worktrees/task-1/HEAD.lock', 'worktrees/task-1/logs/HEAD', 'objects', 'refs/heads/soma/task-1', 'refs/heads/soma/task-1.lock', 'logs/refs/heads/soma/task-1',
+    'packed-refs.lock', // without it git can't end a cherry-pick, and takes the next commits for a part of it
     ...['MERGE_HEAD', 'MERGE_MODE', 'MERGE_MSG', 'MERGE_MSG.lock', 'SQUASH_MSG'].map((file) => `worktrees/task-1/${file}`), // to merge, to revert and to pick commits
   ]) assert.ok(roots.includes(`/m/.git/${name}`), name);
   // What is packed already is history that others may need, and no commit is ever written there.
   assert.deepEqual(lockedFiles(where).filter((file) => file.includes('/objects')), ['/m/.git/objects/pack', '/m/.git/objects/info']);
   // A root covers everything below it, so neither these files nor a folder above them may be on the list.
+  assert.ok(!roots.includes('/m/.git/packed-refs'));
   for (const name of ['commondir', 'gitdir', 'config.worktree', 'HEAD', 'locked', 'info/attributes', 'hooks/post-commit', 'rebase-merge/git-rebase-todo']) {
     const file = `/m/.git/worktrees/task-1/${name}`;
     assert.ok(!roots.some((root) => file === root || file.startsWith(`${root}/`)), name);
@@ -239,6 +241,19 @@ test('a branch that was replaced by a link becomes a branch again, at the commit
     assert.ok(!fs.existsSync(ref));
     fs.writeFileSync(ref, `${work}\n`);
   }
+});
+
+test('locks of a git that was killed are gone before the next turn, except for one that others use as well', async () => {
+  const { id, where } = await setup();
+  const tree = await prepare(where);
+  const shared = path.join(tree.common, 'packed-refs.lock');
+  for (const lock of [path.join(tree.gitdir, 'index.lock'), path.join(tree.gitdir, 'HEAD.lock'), path.join(tree.common, `refs/heads/soma/${id}.lock`), shared]) fs.writeFileSync(lock, '');
+  assert.deepEqual(restoreGitFolder(tree), [], 'nothing that somebody has to hear of');
+  await commit(tree.dir, 'work');
+  assert.ok(fs.existsSync(shared), 'the git of the operator may hold it right now');
+  fs.rmSync(shared);
+  fs.symlinkSync('/somewhere', shared);
+  assert.deepEqual(restoreGitFolder(tree), ['packed-refs.lock'], 'but no git makes a link');
 });
 
 test('a lead can go on committing when git has packed the refs of the repository', async () => {

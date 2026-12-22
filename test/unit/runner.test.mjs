@@ -354,7 +354,7 @@ test('what setup has made is written down, and what a check had put aside is bac
   // A check that was killed in the middle, and then a fix round.
   fs.mkdirSync(path.join(lead.files.aside, 'files'), { recursive: true });
   fs.writeFileSync(path.join(lead.files.aside, 'files/draft.log'), 'mine\n');
-  fs.writeFileSync(path.join(lead.files.aside, 'list'), 'draft.log\0');
+  fs.writeFileSync(path.join(lead.files.aside, 'list'), ['.', '1', 'draft.log'].map((part) => `${part}\0`).join('')); // a folder, how many names, and the names
   updateFleet(world.home, (fleet) => { transition(getRow(fleet, lead.id), 'running', { now: Date.now() + 5 }); });
   await lead.start();
   assert.equal(fs.readFileSync(path.join(lead.row().worktree, 'draft.log'), 'utf8'), 'mine\n');

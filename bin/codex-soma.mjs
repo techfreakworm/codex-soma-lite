@@ -346,7 +346,7 @@ async function down(args) {
   const was = await tmux.kill('watchdog');
   if (!await until(() => !lives(recordOf(p.watchdog)), 5)) end(recordOf(p.watchdog).pid, 'SIGKILL');
   say(was === 'absent' ? 'the watchdog was not running' : 'the watchdog is stopped');
-  const working = readFleet(p.home).tasks.map(({ id }) => ({ id, record: recordOf(p.lead(id).runner) })).filter(({ record }) => lives(record));
+  const working = tasksIn(p.home).map(({ id }) => ({ id, record: recordOf(p.lead(id).runner) })).filter(({ record }) => lives(record));
   if (!all) {
     if (working.length > 0) say(`${working.length} lead(s) go on unwatched: ${working.map(({ id }) => id).join(', ')}. Their budgets still hold. End them with: codex-soma down --all`);
     else say('no lead is running, so nothing goes on unwatched');
@@ -361,13 +361,22 @@ async function down(args) {
 
 const end = (pid, signal) => { try { process.kill(pid, signal); } catch { /* it has just ended */ } };
 
+/** The rows, or none when their file is damaged. Then tmux still knows who is running. */
+function tasksIn(home) {
+  try {
+    return readFleet(home).tasks;
+  } catch {
+    return [];
+  }
+}
+
 /** Whatever of the fleet is at work, as {id, what, pid, start}. A runner takes care of its codex as long as it lives. */
 async function atWork(p, tmux) {
   const found = new Map();
   const add = (id, what, record) => { if (!found.has(record?.pid) && lives(record)) found.set(record.pid, { id, what, pid: record.pid, start: record.start }); };
   add('the watchdog', 'itself', recordOf(p.watchdog));
   add('the orchestrator', 'itself', recordOf(p.orch.runner));
-  for (const { id } of readFleet(p.home).tasks) {
+  for (const { id } of tasksIn(p.home)) {
     const [runner, gate] = [recordOf(p.lead(id).runner), recordOf(p.lead(id).gate)];
     add(id, 'its runner', runner);
     if (gate?.state === 'running') add(id, 'its checks', gate);
@@ -385,8 +394,7 @@ async function atWork(p, tmux) {
 async function stopAll(p, tmux) {
   const names = new Set();
   const told = new Set();
-  const { stop_grace_s } = loadConfig(p.home).config;
-  const patience = Date.now() + (stop_grace_s + 10) * 1000;
+  const patience = Date.now() + patienceOf(p.home) * 1000;
   let left = [];
   for (let quiet = 0; quiet < 4;) {
     left = await atWork(p, tmux);
@@ -405,7 +413,7 @@ async function stopAll(p, tmux) {
   }
   for (const pane of await tmux.list() ?? []) if (isOurs(pane)) await tmux.kill(pane.session);
   // Whoever had no time to say so did not die either, and checks that were cut short do not count.
-  for (const { id, status } of readFleet(p.home).tasks) {
+  for (const { id, status } of tasksIn(p.home)) {
     const files = p.lead(id);
     const [runner, gate] = [recordOf(files.runner), recordOf(files.gate)];
     if (['running', 'waiting'].includes(status) && !lives(runner)) writeJsonAtomic(files.runner, { ...runner, phase: 'stopped', beat: Date.now() });
@@ -419,6 +427,15 @@ function tellOrch(text) {
   appendEvent(homeOf(), 'fleet', { type: 'TELL', payload: { text } });
 }
 
+/** How long a lead or the orchestrator gets to end by itself. Damaged settings must not keep anybody from stopping them. */
+function patienceOf(home) {
+  try {
+    return loadConfig(home).config.stop_grace_s + 10;
+  } catch {
+    return DEFAULTS.stop_grace_s + 10;
+  }
+}
+
 async function stopOrch() {
   const { orch } = paths(homeOf());
   if (!lives(recordOf(orch.runner))) {
@@ -430,7 +447,7 @@ async function stopOrch() {
     return true;
   }
   writeFileSync(orch.stop, '');
-  const gone = await until(() => !lives(recordOf(orch.runner)), loadConfig(homeOf()).config.stop_grace_s + 10);
+  const gone = await until(() => !lives(recordOf(orch.runner)), patienceOf(homeOf()));
   await tmuxOf().kill('orch');
   if (!gone) {
     await sweep([recordOf(orch.runner)]);

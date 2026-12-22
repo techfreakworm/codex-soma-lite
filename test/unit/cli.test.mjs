@@ -385,6 +385,24 @@ test('down --all stops every lead, also when one ends while it waits for the orc
   await waitFor(() => runners[1].exitCode !== null || runners[1].signalCode !== null, { what: 'the other lead to be stopped' });
 });
 
+test('down --all stops everything, also when the settings or the fleet file are damaged', needsTmux, async (t) => {
+  const s = scene(t);
+  const tmux = createTmux({ socket: s.w.socket });
+  await s.ok('enqueue', '--file', s.file('tasks.json', JSON.stringify([{ id: 'a', title: 'x', repo: 'app', brief: 'x' }])));
+  for (const damage of [s.p.config, s.p.fleet]) {
+    const pid = await tmux.newSession({ name: 'lead-a', cwd: s.w.home, env: s.w.env, argv: ['sleep', '100'] });
+    s.set('a', { status: 'running', launched_at: Date.now() });
+    writeJsonAtomic(s.p.lead('a').runner, { pid, start: pidStart(pid), phase: 'turn', beat: Date.now() });
+    const good = fs.readFileSync(damage, 'utf8');
+    fs.writeFileSync(damage, '{ oops');
+    const { code, out, err } = await s.cli('down', '--all');
+    fs.writeFileSync(damage, good);
+    assert.equal(code, 0, `${damage}: ${err}`);
+    assert.match(out, /stopped a\./);
+    assert.deepEqual([pidStart(pid), await tmux.list()], [null, []]);
+  }
+});
+
 test('orch --stop also ends the claim of an orchestrator that is dead already', async (t) => {
   const s = scene(t);
   writeJsonAtomic(s.p.orch.runner, { pid: 4_000_000, start: 1, session: 'orch-1' });

@@ -105,3 +105,18 @@ test('a submodule that setup has filled stays, and what the lead adds to it does
   assert.deepEqual(await s.aside(), ['sub/by-hand.c']);
   await s.back();
 });
+
+test('a folder of setup that was built again is moved in seconds, however many files it has', async () => {
+  const s = await scene();
+  for (let d = 0; d < 20; d += 1) for (let i = 0; i < 300; i += 1) s.put(`node_modules/p${d}/${i} x.js`, 'old');
+  await recordSetup(s.tree, s.files.record);
+  for (let d = 0; d < 20; d += 1) for (let i = 0; i < 300; i += 1) s.put(`node_modules/p${d}/${i} x.js`, 'built again');
+  const start = Date.now();
+  assert.equal((await s.aside()).length, 6000);
+  assert.ok(!fs.existsSync(s.at('node_modules/p7/8 x.js')) && fs.existsSync(s.at('node_modules/dep/index.js')));
+  s.put('node_modules/p7/8 x.js', 'by the check');
+  await s.back();
+  assert.equal(fs.readFileSync(s.at('node_modules/p7/8 x.js'), 'utf8'), 'built again');
+  assert.equal(fs.readdirSync(s.at('node_modules/p19')).length, 300);
+  assert.ok(Date.now() - start < 10_000, `${Date.now() - start} ms`);
+});

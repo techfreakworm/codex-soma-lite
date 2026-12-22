@@ -11,7 +11,7 @@ test('a runner killed in the middle of a turn comes back after the cooldown, on 
   });
   await fleet.enqueue('a');
   await fleet.up();
-  const command = await waitFor(() => fleet.processes(/linger here/).at(-1), { timeout: 30_000, what: () => `the lead's command\n${fleet.describe()}` });
+  const command = await fleet.lingering('here');
   // The runner writes its state on every meter pass; wait until it knows its codex.
   const before = await waitFor(() => { const state = fleet.runner('a'); return state.codex && state; }, { what: 'runner.json to name codex' });
   const thread = fleet.row('a').thread_id;

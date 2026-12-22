@@ -189,7 +189,7 @@ test('K7: kill ends the command a lead is running', needs, async (t) => {
   const fleet = realFleet(t, provider, { replies: [...begin, run('linger here'), say('never')] });
   await fleet.enqueue('a');
   await fleet.up();
-  const command = await waitFor(() => fleet.processes(/linger here/).at(-1), { ...LONG, what: () => `the command\n${fleet.describe()}` });
+  const command = await fleet.lingering('here');
   await fleet.cli(['kill', 'a', 'enough']);
   await fleet.until('a', 'killed');
   assert.ok(!isAlive(command.pid));
@@ -200,7 +200,7 @@ test('K7: a lead whose runner was killed in the middle of a command goes on wher
   const fleet = realFleet(t, provider, { config: { launch_grace_s: 1 }, replies: [...begin, run('linger here'), commit('a'), done, say('finished')] });
   await fleet.enqueue('a');
   await fleet.up();
-  const command = await waitFor(() => fleet.processes(/linger here/).at(-1), { ...LONG, what: () => `the command\n${fleet.describe()}` });
+  const command = await fleet.lingering('here');
   const { pid } = await waitFor(() => { const state = fleet.runner('a'); return state.codex && state; }, { what: 'runner.json to name codex' });
   process.kill(pid, 'SIGKILL');
   const row = await fleet.until('a', 'done', LONG);

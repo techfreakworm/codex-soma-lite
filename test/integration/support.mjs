@@ -142,6 +142,9 @@ export function createFleet(t, { leads = {}, script = {}, config = {}, repo: rep
      */
     processes: (pattern) => processesOf(world.dir).filter(({ command }) => pattern.test(command) && !/^\S*tmux /.test(command)),
 
+    /** Waits until `linger <name>` runs, and returns its process. A command line may also mention it, as part of a task. */
+    lingering: (name) => waitFor(() => fleet.processes(new RegExp(`^\\S*node \\S*/linger ${name}( |$)`))[0], { timeout: 60_000, what: () => `\`linger ${name}\` to run\n${fleet.describe()}` }),
+
     /** Everything worth knowing when a test gets stuck. */
     describe() {
       const rows = fs.existsSync(file('state/fleet.json')) ? JSON.parse(fs.readFileSync(file('state/fleet.json'), 'utf8')).tasks : [];

@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { needsTmux, sleep } from '../helpers.mjs';
+import { needsTmux, sleep, waitFor } from '../helpers.mjs';
 import { change, completed, createFleet, harness, report, started } from './support.mjs';
 
 const only = (caps) => ({ budgets: { standard: { tokens: 0, requests: 0, active_minutes: 0, ...caps } } });
@@ -29,8 +29,7 @@ test('a warning at 80 %, a stop at 100 %, and a raise', needsTmux, async (t) => 
   const warning = await fleet.event('BUDGET', 'a');
   assert.partialDeepStrictEqual(warning.payload, { pct: 80, by: 'tokens' });
   fleet.codex.release('warned');
-  await fleet.event('MILESTONE', 'a');
-  const [, , milestone] = fleet.codex.toolCalls('a', 'soma_report');
+  const milestone = await waitFor(() => fleet.codex.toolCalls('a', 'soma_report')[2], { what: 'the third report' });
   assert.deepEqual(milestone.reply.messages.map((message) => message.kind), ['budget'], 'the lead hears it with its next bus reply');
   assert.equal(fleet.row('a').status, 'running');
 

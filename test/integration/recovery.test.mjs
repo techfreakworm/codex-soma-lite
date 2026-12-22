@@ -39,7 +39,7 @@ test('`down --all` stops the leads too, and `up` continues them on their threads
   const fleet = createFleet(t, { leads: { a: [[started, harness(), change('a'), { sh: 'linger here' }], [change('b'), completed()]] } });
   await fleet.enqueue('a');
   await fleet.up();
-  await waitFor(() => fleet.processes(/linger here/).length > 0, { timeout: 30_000, what: () => `the lead's command\n${fleet.describe()}` });
+  await fleet.lingering('here');
   await fleet.cli(['down', '--all'], { timeout: 60_000 });
   await fleet.ended(/linger| exec |codex-soma\.mjs|codex-soma-bus/);
   assert.deepEqual(fleet.sessions(), []);
@@ -66,7 +66,7 @@ test('after the whole machine went down, `up` restores every lead to where it wa
   await fleet.until('finished', 'done');
   await fleet.enqueue('working', 'waiting');
   await fleet.until('waiting', 'waiting');
-  await waitFor(() => fleet.processes(/linger here/).length > 0, { timeout: 30_000, what: () => `the command\n${fleet.describe()}` });
+  await fleet.lingering('here');
   await fleet.cli(['queue', 'pause']);
   await fleet.enqueue('queued');
 
@@ -100,7 +100,7 @@ test('a gate that was interrupted runs again', needsTmux, async (t) => {
   const flag = `${fleet.world.dir}/second-time`;
   await fleet.enqueue({ id: 'a', verify_hint: `test -f ${flag} || linger here` });
   await fleet.up();
-  await waitFor(() => fleet.processes(/linger here/).length > 0, { timeout: 30_000, what: () => `the verify command\n${fleet.describe()}` });
+  await fleet.lingering('here');
   fs.writeFileSync(flag, '');
   for (const { pid } of fleet.processes(/./)) try { process.kill(pid, 'SIGKILL'); } catch { /* it went with another */ }
   killTmux(fleet.socket);

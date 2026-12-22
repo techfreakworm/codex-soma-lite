@@ -13,7 +13,7 @@ test('kill ends the lead and everything it runs, and resume continues the same t
   });
   await fleet.enqueue('a', 'b');
   await fleet.up();
-  await waitFor(() => fleet.processes(/linger here/).length > 0, { timeout: 30_000, what: () => `the lead's command\n${fleet.describe()}` });
+  await fleet.lingering('here');
   const pids = fleet.processes(/linger here| exec |codex-soma-bus/).map(({ pid }) => pid);
   assert.ok(pids.length >= 3, 'codex, its bus and its command are running');
 

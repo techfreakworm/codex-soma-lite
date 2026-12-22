@@ -35,8 +35,8 @@ test('kill ends the lead and everything it runs, and resume continues the same t
   assert.equal(fleet.events('RESUMED', 'a').length, 1);
 });
 
-test('kill calls a lead stopped only when nothing of it runs any more', needsTmux, async (t) => {
-  // Its runner and codex have died, nobody has written down what they had started, and nobody watches.
+/** A lead whose runner and codex have died while `linger command` ran. Nobody has written that down, and nobody watches. */
+async function abandoned(t) {
   const fleet = createFleet(t, { config: { meter_interval_s: 60, launch_grace_s: 1 }, leads: { a: [[started, harness(), { sh: 'linger command' }]] } });
   await fleet.enqueue('a');
   await fleet.up();
@@ -45,11 +45,30 @@ test('kill calls a lead stopped only when nothing of it runs any more', needsTmu
   await fleet.cli(['down']);
   for (const each of [pid, codex.pid]) process.kill(each, 'SIGKILL');
   await sleep(1500);
+  return fleet;
+}
+
+test('kill calls a lead stopped only when nothing of it runs any more', needsTmux, async (t) => {
+  const fleet = await abandoned(t);
   const { stdout } = await fleet.cli(['kill', 'a', 'enough']);
   if (/\bis stopped\b/.test(stdout)) await waitFor(() => fleet.processes(/linger command/).length === 0, { timeout: 3000, what: `its command to end; kill said "${stdout.trim()}"` });
   await fleet.up();
   await fleet.ended(/linger command/);
   await fleet.until('a', 'killed');
+});
+
+const lsofTells = { skip: needsTmux.skip || (process.platform !== 'darwin' && 'only macOS needs lsof to know where a program works') };
+test('when nobody could look for what a lead has left running, nobody calls it stopped', lsofTells, async (t) => {
+  const fleet = await abandoned(t);
+  const env = { ...fleet.world.env, NODE_OPTIONS: `--import=${new URL('../fixtures/broken-lsof.mjs', import.meta.url).href}` };
+  for (const args of [['down', '--all'], ['kill', 'a']]) {
+    const { stdout, stderr } = await fleet.cli(args, { env, expect: 3 });
+    assert.match(stderr, /could not look whether anything of a is still running: lsof failed/, args.join(' '));
+    assert.doesNotMatch(stdout, /\ba is stopped|stopped a\b/, args.join(' '));
+    assert.equal(fleet.processes(/linger command/).length, 1, args.join(' '));
+  }
+  await fleet.cli(['kill', 'a']); // now it can look
+  await fleet.ended(/linger command/);
 });
 
 test('a queued, a waiting and a parked lead can be killed as well', needsTmux, async (t) => {

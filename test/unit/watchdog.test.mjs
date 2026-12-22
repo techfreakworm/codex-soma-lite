@@ -142,6 +142,21 @@ test('a lead that is given up leaves nothing running', async (t) => {
   assert.deepEqual([s.row('a').status, s.types().includes('GAVE_UP'), s.cleaned], ['failed', true, ['a']]);
 });
 
+test('what the watchdog could not end is said, and the task is over all the same', async (t) => {
+  const s = scene(t, ['a', 'b'], { revive: { max: 0, cooldown_s: [1] } });
+  await s.tick();
+  await s.tick(1000);
+  s.file('b', 'stop', { reason: 'enough' });
+  s.deps.endAll = async (files) => (files.dir.endsWith('a') ? { ended: [], left: [{ pid: 7, program: '/usr/bin/stuck', cwd: '/' }], unsure: null } : { ended: [], left: [], unsure: 'lsof took too long' });
+  await s.tick(MIN);
+  assert.deepEqual([s.row('a').status, s.row('b').status], ['failed', 'killed'], 'or it would keep its slot for ever');
+  const said = s.events().filter(([type]) => type === 'WATCHDOG_ERROR').map(([, lead, { error }]) => [lead, error]);
+  assert.deepEqual(said, [
+    ['a', 'could not stop a: process 7 (/usr/bin/stuck) is still there'],
+    ['b', 'could not look whether anything of b is still running: lsof took too long'],
+  ]);
+});
+
 test('nobody is declared dead while tmux cannot be read, or while the process is there', async (t) => {
   const s = scene(t, ['a']);
   await s.tick();

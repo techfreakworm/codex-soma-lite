@@ -20,7 +20,7 @@ import { NO_REPO, getRow, readFleet, transition, updateFleet, waitsFor } from '.
 import { isAlive, pidStart, sameStart, withLock, writeJsonAtomic } from '../lib/fsutil.mjs';
 import { mostTokens } from '../lib/harness.mjs';
 import { isStale, readLease, release } from '../lib/lease.mjs';
-import { endAll, logTo, recordOf } from '../lib/leftovers.mjs';
+import { endAll, logTo, recordOf, troubleOf } from '../lib/leftovers.mjs';
 import { runOrch } from '../lib/orch-runner.mjs';
 import { SomaError, ensureTree, isValidId, paths, resolveHome } from '../lib/paths.mjs';
 import { runLead } from '../lib/runner.mjs';
@@ -383,9 +383,7 @@ function statusOf(home, id) {
  */
 async function clearUp(home, id, options) {
   const p = paths(home);
-  const { left, unsure } = await endAll(p.lead(id), { say: logTo(p.log(id)), ...options });
-  const trouble = left.map(({ pid, program }) => `could not stop ${id}: process ${pid} (${program}) is still there`);
-  if (unsure) trouble.push(`could not look whether anything of ${id} is still running: ${unsure}`);
+  const trouble = troubleOf(id, await endAll(p.lead(id), { say: logTo(p.log(id)), ...options }));
   await giveBack({ home, id, env }).catch((e) => trouble.push(e.message));
   return trouble;
 }

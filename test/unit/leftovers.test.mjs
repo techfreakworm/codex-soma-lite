@@ -96,8 +96,10 @@ test('it looks again, because a program can start another one in that moment, an
   const { ended, left } = await endAll(s.files, {}, deps);
   assert.deepEqual([pids(ended), left, looks.length], [[31, 32, 33], [], 2]);
   there = [31];
-  const stuck = await endAll(s.files, {}, { ...deps, kill: () => {} });
-  assert.deepEqual([pids(stuck.ended), pids(stuck.left)], [[31], [31]], 'nobody may say then that it has stopped');
+  const said = [];
+  const stuck = await endAll(s.files, { say: (line) => said.push(line) }, { ...deps, kill: () => {} });
+  assert.deepEqual([pids(stuck.ended), pids(stuck.left)], [[], [31]], 'nobody may say then that it has stopped');
+  assert.deepEqual(said, ['process 31 (/usr/bin/node) could not be ended']);
 });
 
 test('when nobody could look, nobody says that nothing is left; what is known ends all the same', async (t) => {

@@ -583,11 +583,13 @@ test('down --all goes by what runs, not by the list of tasks', needsTmux, async 
 
 test('orch --stop also ends the claim of an orchestrator that is dead already', async (t) => {
   const s = scene(t);
-  writeJsonAtomic(s.p.orch.runner, { pid: 4_000_000, start: 1, session: 'orch-1' });
   const lease = { seq: 4, holder_id: 'orch-1', kind: 'headless', pid: 4_000_000, pid_start: 1, wake: null, heartbeat_at: Date.now() };
   writeJsonAtomic(s.p.lease, lease);
+  const codex = await orphan(t, s);
+  writeJsonAtomic(s.p.orch.runner, { pid: 4_000_000, start: 1, session: 'orch-1', codex, children: [] });
   await s.ok('orch', '--stop');
   assert.ok(!fs.existsSync(s.p.lease), 'or the watchdog would start it again');
+  assert.equal(pidStart(codex.pid), null, 'and its codex goes with it');
   writeJsonAtomic(s.p.lease, { ...lease, kind: 'session', holder_id: 'someone', pid: null, pid_start: null });
   await s.ok('orch', '--stop');
   assert.ok(fs.existsSync(s.p.lease), 'the session of somebody else is left alone');

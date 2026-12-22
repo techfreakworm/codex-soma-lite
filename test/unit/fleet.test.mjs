@@ -38,7 +38,7 @@ test('a valid task becomes a queued row with every field of the contract', () =>
     source: { ref: 'BACKLOG.md:3' }, budget_class: 'research', caps: null,
     status: 'queued', reason: null, resume: false, parked_until: null, harness: null, verify_command: null, thread_id: null,
     worktree: null, branch: null, base_sha: null, setup_done: false, attempts: 0, not_before: null, nudges: 0, launched_at: null,
-    question: null, gate_rounds: 0, gate_result: null, created: null, updated: null, started_at: null, finished_at: null,
+    question: null, gate_rounds: 0, gate_result: null, base_over: false, created: null, updated: null, started_at: null, finished_at: null,
   });
   assert.equal(newRow('task-2', { base_branch: 'release/2' }).base_branch, 'release/2');
   assert.equal(newRow('task-3', { verify_hint: '   ' }).verify_hint, null);
@@ -269,8 +269,13 @@ test('whoever queues a task on the branch of one that has failed already knows w
   enqueue(fleet, [task('after', { base_branch: 'soma/first' })], config, T + 20);
   const after = fleet.tasks.at(-1);
   assert.deepEqual([waitsFor(fleet, before).stuck, waitsFor(fleet, after), nextQueued(fleet).id], [true, null, 'after']);
-  Object.assign(first, { status: 'running', finished_at: null });
-  assert.equal(waitsFor(fleet, after).stuck, false, 'when that one goes on after all, its end is worth waiting for');
+  for (const [status, finished_at] of [['running', null], ['failed', T + 90]]) { // it is resumed, and fails again
+    Object.assign(first, { status, finished_at });
+    assert.equal(waitsFor(fleet, after), null, `${status}: what counts is how it was when this one was queued`);
+  }
+  enqueue(fleet, [task('killed'), task('at-once', { base_branch: 'soma/killed' })], config, T + 95);
+  Object.assign(getRow(fleet, 'killed'), { status: 'killed', finished_at: T + 90 });
+  assert.equal(waitsFor(fleet, getRow(fleet, 'at-once')).stuck, true, 'whatever the clock says');
 });
 
 test('only a branch of this fleet, in the same repository, is waited for', () => {

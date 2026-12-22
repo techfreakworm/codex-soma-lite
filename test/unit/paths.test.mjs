@@ -42,6 +42,7 @@ test('paths names every file of the state layout', () => {
   assert.equal(p.stream('cr-1'), '/r/events/cr-1.ndjson');
   assert.equal(p.worktree('app', 'cr-1'), '/r/worktrees/app/cr-1');
   assert.equal(p.log('cr-1'), '/r/logs/cr-1.log');
+  assert.equal(p.setupLog('cr-1'), '/r/logs/cr-1.setup.log');
   assert.equal(p.digest('2026-12-22'), '/r/digests/2026-12-22.md');
 });
 
@@ -81,6 +82,7 @@ test('streams are lead ids or "fleet"; repo keys, log names and dates cannot esc
   for (const bad of ['..', '.', 'a/b', '', '.git', '-x', null]) assert.throws(() => p.worktree(bad, 'cr-1'), code('E_BAD_ID'), String(bad));
   assert.equal(p.worktree('My.App_2', 'cr-1'), '/r/worktrees/My.App_2/cr-1');
   assert.throws(() => p.log('../x'), code('E_BAD_ID'));
+  assert.throws(() => p.setupLog('../x'), code('E_BAD_ID'));
   assert.equal(p.log('watchdog'), '/r/logs/watchdog.log');
   assert.throws(() => p.digest('../../x'), code('E_BAD_ID'));
 });

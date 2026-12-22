@@ -41,7 +41,7 @@ test('what is committed and what setup made is there for a check, and nothing el
   s.put('build/result');                       // built, and ignored by git
   s.put('build/deep/er/result');
   s.put('node_modules/dep/patched.js');        // new, in a folder that setup made
-  s.put('node_modules/dep/index.js', 'changed by hand\n');
+  s.put('node_modules/dep/index.js', 'changed since\n'); // as a test database is, each time the tests run
   s.put('forgotten.txt');                      // git would show this one
   s.put('src/main.log');
   s.put('-n with\na strange näme.log');
@@ -49,8 +49,8 @@ test('what is committed and what setup made is there for a check, and nothing el
   fs.symlinkSync('/etc/hosts', s.at('hosts.log'));
   const before = s.all();
   const missing = await s.aside();
-  assert.deepEqual(missing.sort(), ['-n with\na strange näme.log', 'build', 'forgotten.txt', 'hosts.log', 'logs', 'node_modules/dep/index.js', 'node_modules/dep/patched.js', 'src/main.log'].sort());
-  assert.deepEqual(s.there(), CLEAN.filter((name) => name !== 'node_modules/dep/index.js'));
+  assert.deepEqual(missing.sort(), ['-n with\na strange näme.log', 'build', 'forgotten.txt', 'hosts.log', 'logs', 'node_modules/dep/patched.js', 'src/main.log'].sort());
+  assert.deepEqual(s.there(), CLEAN, 'what setup has made stays, whatever is in it by now');
   s.put('build/report.xml', 'by the check\n'); // the check may make the same folder
   s.put('coverage/index.html');
   await s.back();
@@ -106,17 +106,17 @@ test('a submodule that setup has filled stays, and what the lead adds to it does
   await s.back();
 });
 
-test('a folder of setup that was built again is moved in seconds, however many files it has', async () => {
+test('thousands of new files in folders of setup are moved in seconds', async () => {
   const s = await scene();
-  for (let d = 0; d < 20; d += 1) for (let i = 0; i < 300; i += 1) s.put(`node_modules/p${d}/${i} x.js`, 'old');
+  for (let d = 0; d < 20; d += 1) s.put(`node_modules/p${d}/index.js`);
   await recordSetup(s.tree, s.files.record);
-  for (let d = 0; d < 20; d += 1) for (let i = 0; i < 300; i += 1) s.put(`node_modules/p${d}/${i} x.js`, 'built again');
+  for (let d = 0; d < 20; d += 1) for (let i = 0; i < 300; i += 1) s.put(`node_modules/p${d}/${i} x.js`, 'built');
   const start = Date.now();
   assert.equal((await s.aside()).length, 6000);
-  assert.ok(!fs.existsSync(s.at('node_modules/p7/8 x.js')) && fs.existsSync(s.at('node_modules/dep/index.js')));
+  assert.deepEqual(fs.readdirSync(s.at('node_modules/p7')), ['index.js']);
   s.put('node_modules/p7/8 x.js', 'by the check');
   await s.back();
-  assert.equal(fs.readFileSync(s.at('node_modules/p7/8 x.js'), 'utf8'), 'built again');
-  assert.equal(fs.readdirSync(s.at('node_modules/p19')).length, 300);
+  assert.equal(fs.readFileSync(s.at('node_modules/p7/8 x.js'), 'utf8'), 'built');
+  assert.equal(fs.readdirSync(s.at('node_modules/p19')).length, 301);
   assert.ok(Date.now() - start < 10_000, `${Date.now() - start} ms`);
 });

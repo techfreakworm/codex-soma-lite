@@ -427,14 +427,17 @@ function tellOrch(text) {
   appendEvent(homeOf(), 'fleet', { type: 'TELL', payload: { text } });
 }
 
-/** How long a lead or the orchestrator gets to end by itself. Damaged settings must not keep anybody from stopping them. */
-function patienceOf(home) {
+/** The settings, or the defaults when they are damaged: that must not keep anybody from stopping what runs. */
+function settingsOf(home) {
   try {
-    return loadConfig(home).config.stop_grace_s + 10;
+    return loadConfig(home).config;
   } catch {
-    return DEFAULTS.stop_grace_s + 10;
+    return DEFAULTS;
   }
 }
+
+/** How many seconds a lead or the orchestrator gets to end by itself. */
+const patienceOf = (home) => settingsOf(home).stop_grace_s + 10;
 
 async function stopOrch() {
   const { orch } = paths(homeOf());
@@ -669,8 +672,7 @@ async function kill(args) {
   if (now === 'stopping') {
     const home = homeOf();
     const isOver = () => FINISHED.includes(now = getRow(readFleet(home), lead).status);
-    const { config } = loadConfig(home);
-    if (!await until(async () => isOver() || (await endAlone(home, lead, config) && isOver()), config.stop_grace_s + 10)) now = null;
+    if (!await until(async () => isOver() || (await endAlone(home, lead, settingsOf(home)) && isOver()), patienceOf(home))) now = null;
   }
   if (now === null) say(`${lead} was told to stop, but has not yet. Watch it with: codex-soma status`);
   else say(now === 'killed' ? `${lead} is stopped` : `${lead} is ${now}; that was faster than the stop`);

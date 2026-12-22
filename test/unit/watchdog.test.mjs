@@ -18,7 +18,7 @@ const MIN = 60_000;
 function scene(t, ids, settings = {}) {
   const w = createWorld({ t, label: 'watchdog' });
   const p = paths(w.home);
-  const s = { p, home: w.home, now: START, alive: new Map(), launched: [], gates: [], toasts: [], wakes: [], swept: [], sessions: [], wakeResult: { delivered: true, why: 'typed' } };
+  const s = { p, home: w.home, now: START, alive: new Map(), launched: [], gates: [], toasts: [], wakes: [], swept: [], told: [], sessions: [], wakeResult: { delivered: true, why: 'typed' } };
   s.configure = (more) => writeJsonAtomic(p.config, { repos: { app: { path: w.dir } }, admission_stagger_s: 0, ...settings, ...more });
   s.configure({});
   s.enqueue = (...names) => updateFleet(w.home, (fleet) => enqueue(fleet, names.map((id) => ({ id, title: `T ${id}`, repo: 'app', brief: 'b' })), loadConfig(w.home).config, s.now));
@@ -34,6 +34,7 @@ function scene(t, ids, settings = {}) {
     ...realDeps, home: w.home, now: () => s.now, memory: {},
     isAlive: (pid) => pid === process.pid || s.alive.has(pid), pidStart: (pid) => (pid === process.pid ? 1 : s.alive.get(pid) ?? null),
     tmux: { list: async () => s.sessions, capture: async (name) => `last words of ${name}` },
+    kill: (pid, signal) => { s.told.push([pid, signal]); },
     launchRunner: async (id) => { s.launched.push(id); }, startGate: async (id) => { s.gates.push(id); }, launchOrch: async () => { s.launched.push('orch'); },
     endLeftovers: async ({ known, places }) => { s.swept.push(...known.map(({ pid }) => pid)); s.searched = places; return []; },
     toast: async (toast) => { s.toasts.push(toast); return true; }, wake: async (call) => { s.wakes.push(call.text); return s.wakeResult; },
@@ -342,14 +343,29 @@ test('a lead that starts again is checked again, whatever an earlier check said'
   assert.deepEqual(readJson(s.p.lead('a').gate).verify_files, ['report.xml'], 'what our own command left is still not the fault of the lead');
 });
 
-test('a task can be stopped while it is being checked', async (t) => {
-  const s = completing(t);
+test('a check that has to stop is asked first, because it has moved files of the lead', async (t) => {
+  const s = scene(t, ['a']);
+  s.set('a', 'completing', { worktree: '/w/a' });
   s.alive.set(300, 5000);
-  s.verdict({ state: 'running', pid: 300, start: 5000 });
-  s.file('a', 'stop', { reason: 'wrong task' });
+  s.file('a', 'gate', { state: 'running', round: 1, launched_at: null, tries: 1, pid: 300, start: 5000 });
+  s.file('a', 'stop', { reason: 'enough' });
   await s.tick();
-  assert.deepEqual([s.row('a').status, s.row('a').reason], ['killed', 'wrong task']);
-  assert.deepEqual(s.swept, [300]);
+  await s.tick(1000);
+  assert.deepEqual([s.told, s.row('a').status], [[[300, 'SIGTERM']], 'completing'], 'once, and then it gets a moment');
+  s.alive.delete(300);
+  s.file('a', 'gate', { state: 'stopped', round: 1, launched_at: null, tries: 0 });
+  await s.tick(1000);
+  assert.deepEqual([s.row('a').status, s.row('a').reason, s.gates], ['killed', 'enough', []]);
+
+  // One that does not listen is ended, and another worker puts the files back.
+  s.set('a', 'completing');
+  s.alive.set(301, 5000);
+  s.file('a', 'gate', { state: 'running', round: 1, launched_at: null, tries: 1, pid: 301, start: 5000 });
+  s.file('a', 'stop', { reason: 'enough' });
+  fs.mkdirSync(s.p.lead('a').aside, { recursive: true });
+  await s.tick();
+  await s.tick(MIN);
+  assert.deepEqual([s.row('a').status, s.swept, s.gates], ['killed', [301], ['a']]);
 });
 
 // ------------------------------------------------------------------------------------------- parked, limits and budgets

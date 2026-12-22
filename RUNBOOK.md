@@ -45,6 +45,10 @@ you about the rest. Give it more instructions at any time: `codex-soma tell "Pre
 | brief | everything the lead has to know. It gets this text and the repository, not your backlog or your notes |
 | `verify:` | one command that fails while the task isn't done. It runs without network, even if the repository has internet on, and sees only what is committed and what your `setup` command has made. So it has to build whatever it needs. Without it the lead proposes one, and the digest says so |
 
+`setup`, the lead and the check get a small environment of their own: `PATH`, `HOME`, the language and a few more, and
+`setup` also your ssh agent. Nothing else that you have exported reaches them, such as `JAVA_HOME` or a token. Set what is
+needed in the command itself, `verify: JAVA_HOME=/opt/jdk ./gradlew test`, and tell the lead in the brief.
+
 Finished items (`- [x]`) are skipped. A JSON file can say more. This task builds on the branch of another one:
 
 ```json

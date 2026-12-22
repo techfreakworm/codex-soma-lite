@@ -350,7 +350,7 @@ test('what setup has made is written down, and what a check had put aside is bac
   const lead = play([[DONE], [DONE]], { repoSettings: { setup: 'mkdir node_modules && echo x > node_modules/dep' } });
   fs.appendFileSync(path.join(lead.repo.dir, '.git/info/exclude'), 'node_modules/\n*.log\n');
   assert.equal(await lead.start(), 'completing');
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(lead.files.setupFiles, 'utf8')).files), ['node_modules/dep']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(lead.files.setupFiles, 'utf8')), { files: ['node_modules/dep'], dirs: ['node_modules'] });
   // A check that was killed in the middle, and then a fix round.
   fs.mkdirSync(path.join(lead.files.aside, 'files'), { recursive: true });
   fs.writeFileSync(path.join(lead.files.aside, 'files/draft.log'), 'mine\n');

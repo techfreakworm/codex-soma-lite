@@ -202,6 +202,16 @@ test('an instruction reaches whoever holds the fleet', async (t) => {
   assert.match(await s.ok('tell', 'two'), /passed on to the session/);
 });
 
+test('kill works with damaged settings', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('three.json', JSON.stringify(['a', 'b'].map((id) => ({ id, title: 'x', repo: 'app', brief: 'x' })))));
+  s.set('a', { status: 'running', launched_at: Date.now() - 60_000 });
+  writeJsonAtomic(s.p.lead('a').runner, { pid: 4_000_000, start: 1, phase: 'turn', beat: 1, codex: null, children: [] });
+  s.set('b', { status: 'completing' });
+  fs.writeFileSync(s.p.config, '{ oops');
+  for (const id of ['a', 'b']) assert.match(await s.ok('kill', id), /is stopped/, id);
+});
+
 test('kill ends what a dead runner has left, also when no watchdog is there to do it', async (t) => {
   const s = scene(t);
   await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
@@ -234,7 +244,10 @@ test('clean removes the worktree of a finished task, and its branch when that is
   fs.writeFileSync(path.join(tree.dir, 'hours of work.txt'), '');
   const careful = await s.cli('clean', 'a');
   assert.deepEqual([careful.code, /not committed: hours of work\.txt/.test(careful.err)], [3, true], careful.err);
-  fs.rmSync(path.join(tree.dir, 'hours of work.txt'));
+  fs.renameSync(path.join(tree.dir, 'hours of work.txt'), path.join(tree.dir, 'red \u001b[31m name'));
+  // eslint-disable-next-line no-control-regex
+  assert.doesNotMatch((await s.cli('clean', 'a')).err, /\u001b/, 'a name can\'t steer the terminal');
+  fs.rmSync(path.join(tree.dir, 'red \u001b[31m name'));
   assert.match(await s.ok('clean', 'a'), /soma\/a stays/);
   assert.ok(!fs.existsSync(tree.dir));
   assert.deepEqual([s.row('a').worktree, s.row('a').branch], [null, 'soma/a']);

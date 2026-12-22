@@ -544,7 +544,7 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 | delete or change packed history, or let the repository use objects from elsewhere (`objects/pack`, `objects/info`) | OFFLINE |
 | get out by a link: in the place of a file or folder it may write, or of an `AGENTS.md` that codex reads | OFFLINE |
 | leave its branch, or rebase | OFFLINE |
-| read keys, logins, browser data and the `.env` files of other projects (`deny_read`) | OFFLINE, and tried again before every lead |
+| read the places in `deny_read`: the usual ones of keys, logins, browser data and shell histories, and the `.env` files of other projects | OFFLINE, and tried again before every start: each path, the place it leads to, and one file for each pattern if there is one nearby |
 | reach the network. With `internet` on, which is refused for now: only fetch from the listed hosts, and nothing on this machine | OFFLINE |
 | push, or talk to the fleet's tmux server | OFFLINE |
 | sign with the operator's key | OFFLINE |
@@ -579,7 +579,7 @@ The boundary is the macOS sandbox around the lead's shell commands. Prompts are 
 
 | risk | handling |
 |---|---|
-| A secret that is not in `deny_read` can be read, and whatever a lead reads goes to the model provider | the list covers the usual places and can be extended; no credentials in the lead's env |
+| A secret that is not in `deny_read` can be read, and whatever a lead reads goes to the model provider | the list only has places that are known, and README and RUNBOOK say so. It can be extended, and `home: "closed"` needs no list. No credentials in the lead's env |
 | With internet on, a page or a package can try to steer the lead | the lead is then always closed, hosts are named and can only be fetched from, web search is a separate switch, and nothing is pushed or merged |
 | With internet or web search on, a lead could try to get a stored login from the macOS keychain and give it away | **open**: both are refused until that is measured |
 | All leads write one object store. One that means harm could delete what git hasn't packed yet, usually the latest commits | packed history is locked, and git packs by itself from time to time. A clone per lead would remove the rest |

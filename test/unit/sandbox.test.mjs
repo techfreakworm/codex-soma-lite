@@ -285,4 +285,9 @@ test('commands of ours have the same limits as the lead\'s, but never a network'
 
 test('the built-in list closes the usual places', () => {
   for (const name of ['~/.ssh', '~/.aws', '~/.config', '~/.codex', '~/.zsh_history', '~/Library/Keychains']) assert.ok(DEFAULTS.deny_read.includes(name), name);
+  // Tools that keep a login outside ~/.config. Some keep it in a folder of its own, some in one file among many that leads need.
+  for (const name of [
+    '~/.oci', '~/.gemini', '~/.android', '~/.terraform.d', '~/.local/share/opencode', '~/.cache/huggingface/token', '~/.cache/huggingface/stored_tokens', '~/.gradle/gradle.properties',
+    '~/.cargo/credentials', '~/.cargo/credentials.toml', '~/.m2/settings.xml', '~/.gem/credentials', '~/.composer/auth.json',
+  ]) assert.ok(DEFAULTS.deny_read.includes(name), name);
 });

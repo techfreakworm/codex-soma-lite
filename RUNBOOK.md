@@ -95,7 +95,7 @@ task is done all the same, and the digest, `status` and the notification say "NO
 | `failed`, setup: sandbox | This Codex would let the lead read files that `deny_read` closes, or its sandbox doesn't start | `codex-soma doctor` tries the same and names the files. Usually Codex was updated: see *Updating Codex* |
 | `failed`, auth: … | Codex is logged out. The queue is paused as well | `codex login`, `codex-soma queue resume`, `codex-soma resume ID` |
 | `failed`, transient: … | OpenAI was in trouble for more than ten minutes | `resume` it later |
-| `failed`, given up | Its runner died four times in a row | `codex-soma peek ID` and `leads/<id>/stderr.log` show why. Then `resume` |
+| `failed`, given up | Its runner died four times since the task was queued or resumed, also when it worked well in between | `codex-soma peek ID` and `leads/<id>/stderr.log` show why. Then `resume` |
 | `failed`, thread: … | Its history is gone or damaged | Queue the rest as a new task with `"base_branch": "soma/<id>"` |
 | `failed`, bus: … or config: … | Codex couldn't start | `codex-soma doctor`, and `leads/<id>/stderr.log` |
 
@@ -171,7 +171,8 @@ over. A session that has been silent for ten minutes can be replaced without it.
 ## Settings
 
 `~/.codex-soma/codex-soma.json` holds only what you want to change. It is read again every few seconds. A lead that is
-already running picks up a new model or budget at its next start. A new `setup` only counts for leads that haven't started.
+already running picks up a new model at its next start. A new budget counts at once: a lead that is over a lower one is
+parked, and one that reached the old one goes on. A new `setup` only counts for leads that haven't started.
 
 ```json
 {
@@ -202,8 +203,8 @@ No new lead starts while 95 % of the account's five-hour or weekly limit is used
 ### What leads can't read
 
 There is a built-in list: ssh, gpg and cloud keys, `~/.config` (except git's settings), `~/.npmrc`, `~/.netrc`, the logins
-of Codex and Claude, keychains, browser data, shell histories, and the `.env` files of other projects. Add your own, as
-paths or patterns:
+of Codex, Claude and some other AI and build tools, browser data, shell histories, and the `.env` files of other projects.
+`lib/config.mjs` has all of it. **It only knows the usual places.** Add your own, as paths or patterns:
 
 ```json
 "deny_read": ["~/work/contracts", "~/**/*.pem"]
@@ -214,7 +215,12 @@ paths or patterns:
 - Programs in a closed folder can't be used either. They are taken off the leads' `PATH`, and `doctor` names the folder.
 - `"deny_read": false` switches the list off, and then leads can read whatever you can.
 
-`codex-soma doctor` tries whether the list holds, and so does every lead before its first turn.
+The list is tried before every lead, before every turn of the orchestrator, and by `codex-soma doctor`: each path on it, the
+place it leads to, and for each pattern one file that it matches, if there is one nearby. Files are only opened, not read.
+If one opens, nothing starts.
+
+Files are not everything. Programs ask macOS for the passwords in your keychain, and nobody has tested yet whether a lead can
+do that. This is why leads have no network.
 
 ### A closed home
 

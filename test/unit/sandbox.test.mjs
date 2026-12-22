@@ -97,21 +97,31 @@ const [LINKS, REAL] = [path.join(linked, 'home'), path.join(linked, 'elsewhere')
 for (const dir of ['home/work', 'home/.box-old', 'elsewhere/letters', 'elsewhere/box', 'elsewhere/tools/bin']) fs.mkdirSync(path.join(linked, dir), { recursive: true });
 fs.symlinkSync('../elsewhere/letters', path.join(LINKS, 'letters'));
 fs.symlinkSync('../elsewhere/box', path.join(LINKS, '.box-new'));
+fs.symlinkSync('/Volumes/not-connected/box', path.join(LINKS, 'on-a-disk'));
 fs.writeFileSync(path.join(REAL, 'letters/one'), '');
 fs.writeFileSync(path.join(REAL, 'box/two'), '');
 const inLinks = { env: { ...world.env, HOME: LINKS } };
 
 test('what is closed is closed by its name and at the place it leads to', async () => {
-  const { denied } = await limitsOf(world.home, { deny_read: ['~/letters', '~/work', '~/.box-*', '~/not-there', '~/**/*.pem'] }, {}, inLinks);
-  assert.deepEqual(denied.slice(0, 5), ['~/letters', '~/work', '~/.box-*', '~/not-there', '~/**/*.pem']);
-  assert.deepEqual(denied.slice(5, -1).sort(), [`${REAL}/box`, `${REAL}/letters`, `${LINKS}/.box-new`, `${LINKS}/.box-old`], 'a star in the last part of a name is looked up');
+  const { denied } = await limitsOf(world.home, { deny_read: ['~/letters', '~/work', '~/.box-*', '~/not-there', '~/**/*.pem', '~/on-a-disk'] }, {}, inLinks);
+  assert.deepEqual(denied.slice(0, 6), ['~/letters', '~/work', '~/.box-*', '~/not-there', '~/**/*.pem', '~/on-a-disk']);
+  assert.deepEqual(denied.slice(6, -1).sort(), ['/Volumes/not-connected/box', `${REAL}/box`, `${REAL}/letters`].sort(), 'links are looked up behind a star in the last part of a name, and when nothing is there yet');
   assert.deepEqual((await limitsOf(world.home, { deny_read: [] }, {}, inLinks)).denied, []);
+});
+
+test('an entry that matches thousands of files does not make the command line longer', async () => {
+  fs.mkdirSync(path.join(LINKS, 'many'), { recursive: true });
+  for (let i = 0; i < 300; i += 1) fs.writeFileSync(path.join(LINKS, `many/${i}.pdf`), '');
+  const { denied, unnamed } = await limitsOf(world.home, { deny_read: ['~/many/*.pdf'] }, {}, inLinks);
+  assert.deepEqual([denied.length, unnamed.length], [2, 1], 'the entry and the file that is always there; and one of them all to try');
+  assert.ok(unnamed[0].startsWith(`${LINKS}/many/`));
 });
 
 test('the check before a start tries both places, so a new link is noticed', async () => {
   const limits = await limitsOf(world.home, { deny_read: ['~/letters', '~/.box-*'] }, {}, inLinks);
   codexThat('() => false'); // so everything that is tried is named
-  assert.deepEqual((await stillReadable(limits, { ...where, ...inLinks })).slice(0, -1).sort(), [`${REAL}/box`, `${REAL}/letters`, `${LINKS}/.box-new`, `${LINKS}/.box-old`, '~/letters'].sort());
+  const names = await stillReadable(limits, { ...where, ...inLinks });
+  assert.deepEqual(names.filter((name) => !name.startsWith(world.home)).sort(), [`${REAL}/box`, `${REAL}/letters`, `${LINKS}/.box-new`, '~/letters'].sort(), 'and one name for each star');
   codexThat('() => true');
   assert.deepEqual(await stillReadable(limits, { ...where, ...inLinks }), []);
 });

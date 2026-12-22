@@ -440,7 +440,8 @@ async function peek(args) {
   const n = wholeNumber(lines, 'lines') ?? 60;
   const screen = await tmuxOf().capture(sessionOf(ID), n);
   const text = screen ?? controls().transcript({ lead: ID, lines: Math.min(n, 400) }).text;
-  say(text.trimEnd().split('\n').slice(-n).join('\n'));
+  const dense = text.trimEnd().replace(/\n([ \t]*\n){2,}/g, '\n\n'); // a screen that is not full is mostly blank
+  say(dense.split('\n').slice(-n).join('\n'));
   return 0;
 }
 
@@ -460,6 +461,18 @@ function act(name, names, report) {
     say(report(lead, controls()[name]({ lead, ...rest })));
     return 0;
   };
+}
+
+async function kill(args) {
+  const { ID: lead, reason = 'stopped by the operator' } = read(args, ['ID', 'reason?']);
+  let { status: now } = controls().kill({ lead, reason });
+  if (now === 'stopping') {
+    const home = homeOf();
+    const isKilled = () => readFleet(home).tasks.find(({ id }) => id === lead)?.status === 'killed';
+    if (await until(isKilled, loadConfig(home).config.stop_grace_s + 10)) now = 'killed';
+  }
+  say(now === 'killed' ? `${lead} is stopped` : `${lead} was told to stop, but has not yet. Watch it with: codex-soma status`);
+  return 0;
 }
 
 function budget(args) {
@@ -519,11 +532,10 @@ async function orchRunner(args) {
 }
 
 const COMMANDS = {
-  init, doctor, up, down, orch, tell, enqueue, status, events, digest, peek, attach, budget, queue, runner, gate, watchdog,
+  init, doctor, up, down, orch, tell, enqueue, status, events, digest, peek, attach, kill, budget, queue, runner, gate, watchdog,
   'orch-runner': orchRunner,
   answer: act('answer', ['answer'], (lead, { status: now }) => `answered. ${lead} is ${now}`),
   send: act('send', ['message'], (lead, { status: now }) => `sent. ${lead} is ${now}`),
-  kill: (args) => act('kill', ['reason?'], (lead, { status: now }) => (now === 'killed' ? `${lead} is stopped` : `${lead} is being stopped`))(args.length === 1 ? [...args, 'stopped by the operator'] : args),
   resume: act('resume', ['note?'], (lead) => `${lead} is back in the queue`),
   help: () => { say(HELP); return 0; },
 };

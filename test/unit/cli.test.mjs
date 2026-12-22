@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CLI, createRepo, createWorld, needsTmux, waitFor } from '../helpers.mjs';
+import { CLI, createRepo, createWorld, needsTmux, sleep, waitFor } from '../helpers.mjs';
 import { run } from '../../lib/codex.mjs';
 import { appendEvent, readStream } from '../../lib/events.mjs';
 import { getRow, readFleet, updateFleet } from '../../lib/fleet.mjs';
-import { readJson, writeJsonAtomic } from '../../lib/fsutil.mjs';
+import { pidStart, readJson, writeJsonAtomic } from '../../lib/fsutil.mjs';
 import { pending } from '../../lib/mailbox.mjs';
 import { paths } from '../../lib/paths.mjs';
 import { createTmux } from '../../lib/tmux.mjs';
@@ -117,6 +117,20 @@ test('the operator can answer, send, stop, resume, raise and pause', async (t) =
   assert.equal((await s.cli('kill', 'zzz', 'x')).code, 1);
 });
 
+test('kill comes back when the lead has stopped, so that a resume can follow', async (t) => {
+  const s = scene(t);
+  await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
+  // This test plays the runner: it is alive, sees the request, and takes a moment to end what it runs.
+  s.set('a', { status: 'running', launched_at: Date.now() });
+  writeJsonAtomic(s.p.lead('a').runner, { pid: process.pid, start: pidStart(process.pid), phase: 'turn', beat: Date.now() });
+  const killing = s.ok('kill', 'a', 'wrong task');
+  await waitFor(() => fs.existsSync(s.p.lead('a').stop), { what: 'the request to stop' });
+  await sleep(700);
+  s.set('a', { status: 'killed' });
+  assert.match(await killing, /^a is stopped$/m);
+  await s.ok('resume', 'a');
+});
+
 test('events and digest read without marking anything as read', async (t) => {
   const s = scene(t);
   await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
@@ -198,5 +212,5 @@ test('peek shows a session, also after it ended', needsTmux, async (t) => {
   await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));
   await createTmux({ socket: s.w.socket }).newSession({ name: 'lead-a', cwd: s.w.dir, env: s.w.env, argv: ['/bin/sh', '-c', 'echo last words'] });
   await waitFor(async () => (await s.ok('peek', 'a')).includes('last words'), { what: 'the last words' });
-  assert.match(await s.ok('peek', 'a', '--lines', '1'), /last words|Pane is dead/);
+  assert.match(await s.ok('peek', 'a', '--lines', '5'), /last words\n\nPane is dead/, 'an almost empty screen is not worth 50 lines');
 });

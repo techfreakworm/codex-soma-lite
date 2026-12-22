@@ -272,7 +272,7 @@ test('a broken setting or state root exits 2 and names it', async (t) => {
 });
 
 test('up starts one watchdog, down ends it, and the leads are left alone', needsTmux, async (t) => {
-  const s = scene(t, { tick_ms: 50 });
+  const s = scene(t, { tick_ms: 50, budgets: { babysit: { tokens: 90_000_000 } } }); // of a harness that is switched off
   const tmux = createTmux({ socket: s.w.socket });
   await s.ok('queue', 'pause');
   await s.ok('enqueue', '--file', s.file('tasks.json', TASKS));

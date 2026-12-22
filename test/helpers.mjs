@@ -9,6 +9,8 @@
 //
 //   CODEX_SOMA_TEST_KEEP=1   keep the worlds and print where they are
 //   CODEX_SOMA_TEST_TMP=DIR  create them under DIR instead of the system's temp folder
+//   CODEX_SOMA_ANY_CODEX=1   run the contract tests on whatever codex is installed
+//   CODEX_SOMA_NET_TESTS=1   run the one contract test that needs the real internet
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -336,8 +338,9 @@ export async function waitFor(predicate, { timeout = 10_000, interval = 50, what
 
 /** The world of this test file. process.env already points at it. */
 export const world = createWorld({ label: path.basename(process.argv[1] ?? 'tests').replace(/(\.test)?\.mjs$/, '') });
+const SWITCHES = /^CODEX_SOMA_(TEST_\w+|ANY_CODEX|NET_TESTS)$/;
 for (const name of Object.keys(process.env)) {
-  if (/^(CODEX|GIT_|TMUX|SOMA)/.test(name) && !name.startsWith('CODEX_SOMA_TEST_')) delete process.env[name];
+  if (/^(CODEX|GIT_|TMUX|SOMA)/.test(name) && !SWITCHES.test(name)) delete process.env[name];
 }
 Object.assign(process.env, world.env);
 

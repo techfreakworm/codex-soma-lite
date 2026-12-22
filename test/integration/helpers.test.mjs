@@ -113,3 +113,14 @@ test('waitFor returns the first truthy value, and says what it was waiting for w
   assert.ok(Date.now() - started < 1000);
   await sleep(1);
 });
+
+test('importing the helpers takes away what leads to the operator, and leaves the switches of the tests', () => {
+  const switches = { CODEX_SOMA_TEST_TMP: path.dirname(world.dir), CODEX_SOMA_ANY_CODEX: '1', CODEX_SOMA_NET_TESTS: '1' };
+  const operators = { CODEX_HOME: '/operator/codex', CODEX_SOMA_HOME: '/operator/fleet', CODEX_SOMA_TMUX_SOCKET: 'operator', CODEX_SOMA_LEAD_ID: 'x', CODEX_API_KEY: 'x', GIT_DIR: '/operator/git', TMUX: 'x', SOMA_HOME: '/operator/soma' };
+  const print = `await import(${JSON.stringify(new URL('../helpers.mjs', import.meta.url).href)}); console.log(JSON.stringify(process.env));`;
+  const { stdout, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', print], { env: { PATH: process.env.PATH, ...operators, ...switches }, encoding: 'utf8' });
+  assert.equal(stderr, '');
+  const env = JSON.parse(stdout);
+  assert.partialDeepStrictEqual(env, switches);
+  for (const [name, value] of Object.entries(operators)) assert.notEqual(env[name], value, name);
+});

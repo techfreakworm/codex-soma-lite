@@ -174,6 +174,10 @@ test('nobody tells a lead that its commits are signed as it makes them', () => {
   assert.doesNotMatch(lead, /signed for you|signing is automatic|Turn off commit signing/i);
 });
 
+test('a brief does not send a lead to files that it may not be able to read', () => {
+  assert.match(flat(section(orch, 'Taking in a backlog')), /files outside the repo may be closed to it, so quote what matters from them/i);
+});
+
 test('a lead is told to leave credentials alone, also those that it could read', () => {
   assert.match(section(lead, 'Never, whether or not the sandbox stops you'), /Look for keys, tokens or logins, or use one you come across/);
   assert.doesNotMatch(lead, /Reads are not blocked/);

@@ -54,9 +54,8 @@ take instead, and why. If the lead is already well into the work, interrupt only
 
 ## Answering a question
 
-Use `soma_answer(lead, answer, question_id)`, not `soma_send`: a waiting lead is released by an answer. Give a decision
-and a one-sentence reason, so the lead can settle the next similar choice itself. Take its recommendation unless you
-know something it doesn't.
+Use `soma_answer`, not `soma_send`: a waiting lead is released by an answer. Give a decision and a one-sentence reason,
+so the lead can settle the next similar choice itself. Take its recommendation unless you know something it doesn't.
 
 Some decisions are the operator's: money, credentials, priorities, a product call, or a change to the scope they asked
 for. For those, say plainly in your reply which task is waiting, the question, the options, and what you recommend.
@@ -65,7 +64,8 @@ Leave the question open. Don't answer it with a guess to get the lead moving.
 ## Taking in a backlog
 
 The operator names a markdown file. Read it, never edit it, and write each brief yourself: the lead gets your brief and
-the repo, not the backlog or this conversation. A brief says, in this order:
+the repo, not the backlog or this conversation. Files outside the repo may be closed to it, so quote what matters from
+them. A brief says, in this order:
 
 1. what "done" is, as something checkable: a command that passes, a behavior with an example, or the questions a report
    must answer;

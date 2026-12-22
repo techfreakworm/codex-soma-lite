@@ -8,7 +8,7 @@ import { world } from '../helpers.mjs';
 import { SomaError, ensureTree, paths } from '../../lib/paths.mjs';
 import { readJson, realDeps } from '../../lib/fsutil.mjs';
 import {
-  EVENT_TYPES, appendEvent, clampPayload, commitCursors, isUrgent, nextId, openQuestion, readStream, unread, wantsToast,
+  EVENT_TYPES, allEvents, appendEvent, clampPayload, commitCursors, isUrgent, nextId, openQuestion, readStream, unread, wantsToast,
 } from '../../lib/events.mjs';
 
 const newHome = () => ensureTree(mkdtempSync(join(world.tmp, 'events-'))).home;
@@ -130,6 +130,16 @@ test('unread merges all streams by time, stops at the limit, and says how many a
   const second = unread(home, 'orch', { limit: 2 });
   assert.deepEqual(second.events.map((e) => e.payload.note), ['c']);
   assert.equal(second.remaining, 0);
+});
+
+test('allEvents gives the whole log in one order, and needs no cursor', () => {
+  const home = newHome();
+  assert.deepEqual(allEvents(home), []);
+  appendEvent(home, 'cr-1', note('a'), at(T + 1));
+  appendEvent(home, 'fleet', tell('b'), at(T + 2));
+  appendEvent(home, 'cr-2', note('c'), at(T));
+  assert.deepEqual(allEvents(home).map((e) => e.payload.note ?? e.payload.text), ['c', 'a', 'b']);
+  assert.equal(unread(home, 'orch').events.length, 3);
 });
 
 test('an event that arrives late in a quiet stream is still delivered', () => {

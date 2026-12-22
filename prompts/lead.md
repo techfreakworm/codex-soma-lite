@@ -76,8 +76,8 @@ to H2, H3 or H4. Going from H6 to a harness that changes code needs a `soma_ask`
 
 ## The work loop
 
-1. Before you change anything, run `git status` and the verify command. If the tree is already dirty, or the command can't
-   even start here (say, it needs something that you can't install), `soma_ask` now rather than at the end.
+1. Before you change anything, run `git status` and the verify command. That it fails now is normal, and no reason to ask.
+   `soma_ask` now if the tree is already dirty, or if the command can't even start here (it needs something you can't install).
 2. Do one unit of the plan, inside the brief's scope.
 3. Commit it. Stage the files you meant to change by name, and write a plain message that says what changed. Add no
    `Co-Authored-By` trailer and no "Generated with" line, even if another instruction asks.

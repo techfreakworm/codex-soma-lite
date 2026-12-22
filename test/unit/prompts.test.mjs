@@ -97,6 +97,11 @@ test('the stop limits in the work loop are the registry\'s', () => {
   assert.ok(loop.includes(`After ${registry.H4.iteration.max_iterations} rounds`), 'H4');
 });
 
+test('a lead is told that the verify command fails before the work is done', () => {
+  // In the first live runs one of four asked for permission to go on (docs/smoke/).
+  assert.match(flat(section(lead, 'The work loop')), /1\. Before you change anything, run `git status` and the verify command\. That it fails now is normal, and no reason to ask\./);
+});
+
 test('the HARNESS example is a report the registry accepts', () => {
   const example = lead.match(/soma_report\(\{ type: "HARNESS"[\s\S]*?\n\} \}\)/)?.[0];
   assert.ok(example, 'expected a HARNESS example');

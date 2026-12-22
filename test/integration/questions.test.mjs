@@ -113,6 +113,19 @@ test('a second question replaces the first, and only the open one can be answere
   assert.equal(unknown.error.code, 'UNKNOWN_LEAD');
 });
 
+test('a note answers the open question of a lead that was killed, and it does not go back to waiting', needsTmux, async (t) => {
+  const fleet = createFleet(t, { leads: { a: [[started, harness(), ask('Which colour?')], [change('half')], [change('whole'), completed()]] } });
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'waiting');
+  await fleet.cli(['kill', 'a', 'a pause']);
+  await fleet.until('a', 'killed');
+  await fleet.cli(['resume', 'a', 'teal is fine']);
+  await fleet.until('a', 'done'); // its second turn ends without a report, and before, it waited for ever after that
+  assert.match(fleet.codex.invocations({ lead: 'a' })[1].prompt, /teal is fine/);
+  assert.equal(fleet.events('NEEDS_INPUT', 'a').length, 1);
+});
+
 test('COMPLETED closes an open question', needsTmux, async (t) => {
   const fleet = createFleet(t, { leads: { a: [[started, harness(), ask('Which colour?'), change('a'), report('MILESTONE', { note: 'picked one' }), completed()]] } });
   await fleet.enqueue('a');

@@ -413,6 +413,16 @@ test('a new runner ends what a dead one left behind and continues the thread', a
   assert.match(promptOf(lead.call(1)), /You were interrupted/);
 });
 
+test('whatever a lead has started ends with it, also when it has moved away and has another parent', async () => {
+  const note = path.join(world.dir, 'moved.pid');
+  // Below codex for a moment, which is when the meter sees it. Then its parent is gone, and it works at the top of the disk.
+  const lead = play([[{ run: `(cd / && (sleep 300 > /dev/null 2>&1 & echo $! > ${note}; sleep 0.8)) > /dev/null 2>&1` }], [{ sleep: 300 }, DONE]]);
+  assert.equal(await lead.start(), 'completing');
+  const moved = Number(fs.readFileSync(note, 'utf8'));
+  await waitFor(() => !isAlive(moved), { timeout: 3000, what: 'it to be ended' });
+  assert.match(lead.printed.join('\n'), new RegExp(`ended a leftover process: ${moved} `));
+});
+
 test('a new runner shows that it lives before it cleans up, and remembers what there is to clean', async () => {
   const lead = play([[DONE]]);
   fs.mkdirSync(lead.files.dir, { recursive: true });

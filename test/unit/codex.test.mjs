@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createWorld, isAlive, needsTmux, sleep, waitFor, world } from '../helpers.mjs';
 import {
-  classifyFailure, descendants, endLeftovers, isThreadId, leadArgv, leadEnv, orchArgv, orphansIn, parseEvent, processDeps, renderEvent, run, runCodex,
+  classifyFailure, descendants, endLeftovers, familyOf, isThreadId, leadArgv, leadEnv, orchArgv, orphansIn, parseEvent, processDeps, renderEvent, run, runCodex,
   sweep, tomlString, tomlValue,
 } from '../../lib/codex.mjs';
 
@@ -234,6 +234,16 @@ test('descendants follows the process tree, whatever group a process is in', asy
   ]);
 });
 
+test('a family is everything that was ever below codex and is still there, also what has got another parent since', async () => {
+  const at = (s) => Date.parse(`2026-12-22T10:00:0${s}Z`);
+  const row = (pid, parent, s) => `${pid} ${parent} Tue Dec 22 10:00:0${s} 2026\n`;
+  const deps = { ps: async () => row(10, 1, 0) + row(11, 10, 1) + row(12, 1, 2) + row(13, 12, 3) + row(14, 1, 9) };
+  const known = [{ pid: 11, start: at(1) }, { pid: 12, start: at(2) }, { pid: 14, start: at(4) }, { pid: 15, start: at(5) }];
+  const pids = async (root) => (await familyOf(root, known, deps)).map(({ pid }) => pid).sort();
+  assert.deepEqual(await pids(10), [11, 12, 13], '14 is somebody else by now, and 15 is gone');
+  assert.deepEqual(await pids(null), [11, 12, 13], 'also when codex itself is gone');
+});
+
 test('sweep spares a pid that now belongs to another process', async () => {
   const killed = [];
   const deps = { ps: async () => '', pidStart: (pid) => ({ 5: 1000, 6: 900_000 })[pid] ?? null, kill: (pid) => killed.push(pid) };
@@ -257,7 +267,7 @@ test('orphans are found by the folder they work in, and only the lead\'s own', n
   await sleep(2100); // process start times are whole seconds
   const since = Date.now();
   const [top, sub] = [await orphan(tree), await orphan(path.join(tree, 'sub'))];
-  await orphan(elsewhere);
+  const other = await orphan(elsewhere);
   const child = spawn('sleep', ['60'], { cwd: tree });
   t.after(() => child.kill('SIGKILL'));
   // Somebody opened the worktree in an editor. It has no parent, and its own name says nothing about where it is from.
@@ -268,14 +278,15 @@ test('orphans are found by the folder they work in, and only the lead\'s own', n
   // Somebody ran `codex-soma up` while standing in the worktree. This server has no parent either.
   await run('tmux', ['-L', w.socket, 'new-session', '-d', '-s', 'x', 'sleep 60'], { cwd: tree, env: w.env });
 
-  const found = async (range) => (await orphansIn(tree, range)).map(({ pid }) => pid).sort();
+  const found = async (range, places = [tree]) => (await orphansIn(places, range)).map(({ pid }) => pid).sort();
   assert.deepEqual(await found({ since, until: Date.now() }), [top, sub].sort(), 'not a child of somebody, not one in another folder, not an app, not tmux');
   assert.deepEqual(await found({ since: 0, until: since - 2000 }), [early], 'and only what was started in that time');
   assert.deepEqual(await found({ since: 0, until: 1 }), []);
+  assert.deepEqual(await found({ since, until: Date.now() }, [tree, elsewhere, '/not/there']), [top, sub, other].sort(), 'a lead has more places than one');
 
   const nameless = { ...processDeps, whereabouts: async (pids) => Object.fromEntries(Object.entries(await processDeps.whereabouts(pids)).map(([pid, { cwd }]) => [pid, { cwd }])) };
-  assert.ok(!(await orphansIn(tree, { since, until: Date.now() }, nameless)).some(({ pid }) => pid === editor), 'the name in ps will do when there is no other');
-  const ended = await endLeftovers({ dir: tree, since, until: Date.now(), known: [] });
+  assert.ok(!(await orphansIn([tree], { since, until: Date.now() }, nameless)).some(({ pid }) => pid === editor), 'the name in ps will do when there is no other');
+  const ended = await endLeftovers({ places: [tree], since, until: Date.now(), known: [] });
   await waitFor(() => !isAlive(top) && !isAlive(sub), { what: 'both to end' });
   assert.ok(isAlive(early) && isAlive(child.pid) && isAlive(editor));
   const root = fs.realpathSync(tree);
@@ -303,6 +314,18 @@ test('run ends with its command, not with what the command left running', async 
   process.kill(Number(left.stdout));
   assert.equal(left.code, 0);
   assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+});
+
+test('run can be interrupted, and then nothing of the command is left', async () => {
+  const note = path.join(world.dir, 'interrupted.pid');
+  const stop = new AbortController();
+  const running = run('/bin/sh', ['-c', `sleep 60 & echo $! > ${note}; wait`], { group: true, signal: stop.signal });
+  const child = await waitFor(() => fs.existsSync(note) && Number(fs.readFileSync(note, 'utf8')), { what: 'the command' });
+  stop.abort();
+  const { code, aborted, timedOut } = await running;
+  assert.deepEqual([code, aborted, timedOut], [null, true, false]);
+  await waitFor(() => !isAlive(child), { what: 'its child to be ended' });
+  assert.equal((await run('true', [], { signal: stop.signal })).aborted, true, 'nothing is started for somebody who has already given up');
 });
 
 test('run keeps the end of a very long output', async () => {

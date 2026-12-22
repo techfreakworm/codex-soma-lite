@@ -358,8 +358,8 @@ test('a runner that died while it made the worktree does not block the next one'
 function resumeWith(lead, repoSettings) {
   writeJsonAtomic(paths(world.home).config, { ...FAST, repos: { app: { path: lead.repo.dir, ...repoSettings } } });
   updateFleet(world.home, (fleet) => {
-    transition(getRow(fleet, lead.id), 'queued', { now: 3 });
-    transition(getRow(fleet, lead.id), 'running', { now: 4 });
+    transition(getRow(fleet, lead.id), 'queued', { now: Date.now() });
+    transition(getRow(fleet, lead.id), 'running', { now: Date.now() });
   });
 }
 
@@ -430,6 +430,23 @@ test('a new runner shows that it lives before it cleans up, and remembers what t
   assert.deepEqual([during.codex, during.since], [codex, 3000], 'or a second crash would lose track of the first');
   const after = JSON.parse(fs.readFileSync(lead.files.runner, 'utf8'));
   assert.deepEqual([after.codex, after.since], [null, after.start]);
+});
+
+test('a report whose runner died before it could act on it counts', async () => {
+  for (const [report, status, reason] of [
+    [{ type: 'COMPLETED', payload: { summary: 's' } }, 'completing', null], [{ type: 'ERROR', payload: { message: 'no database' } }, 'failed', 'the lead reported: no database'],
+  ]) {
+    const lead = play([[DONE]]);
+    updateFleet(world.home, (fleet) => { Object.assign(getRow(fleet, lead.id), { thread_id: '019a0000-0000-7000-8000-000000000007' }); });
+    appendEvent(world.home, lead.id, report);
+    assert.equal(await lead.start(), status);
+    assert.deepEqual([lead.calls(), lead.row().reason], [0, reason], 'no turn is spent on asking again');
+  }
+  const again = play([[DONE]]);
+  appendEvent(world.home, again.id, { type: 'ERROR', payload: { message: 'long solved' } });
+  updateFleet(world.home, (fleet) => { getRow(fleet, again.id).updated = Date.now() + 1; }); // resumed after that report
+  assert.equal(await again.start(), 'completing');
+  assert.equal(again.calls(), 1);
 });
 
 test('two runners never share a lead', async () => {

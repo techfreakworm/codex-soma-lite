@@ -71,6 +71,17 @@ test('every check fails on its own, and the reasons say what to do', () => {
   assert.equal(judge({ ahead: 0, dirty: ['x'], trailers: ['t'] }, { status: 'fail' }).reasons.length, 4, 'all at once: there is one fix round');
 });
 
+test('however long the names and the output are, the reasons fit into one message', async () => {
+  const fox = '🦊'.repeat(1000); // four bytes each, and a message may have 16000
+  const verify = await runVerify({ dir: world.dir, command: `printf '${fox}'; echo the end; false`, tmp: path.join(world.dir, 'verify-tmp'), timeoutMs: 10_000 });
+  assert.match(verify.tail, /the end$/);
+  const many = Array.from({ length: 50 }, (_, i) => `${i} ${fox}`);
+  const { reasons } = judge({ ahead: 0, dirty: many, trailers: many }, { ...verify, command: fox });
+  assert.equal(reasons.length, 4);
+  const size = Buffer.byteLength(reasons.join('\n'));
+  assert.ok(size < 15_000, `${size} bytes`);
+});
+
 test('trailers are allowed when the operator says so, and files our own verify left do not count', () => {
   assert.equal(judge({ trailers: ['x'] }, {}, { config: { ...DEFAULTS, forbid_trailers: false } }).pass, true);
   assert.equal(judge({ dirty: ['report.xml'] }, {}, { ignore: ['report.xml'] }).pass, true);
@@ -102,9 +113,11 @@ async function completing({ verify_hint = null } = {}) {
 test('the worker writes its verdict and leaves the row alone', async () => {
   const task = await completing({ verify_hint: 'test -f one.txt' });
   await task.work('one.txt');
+  updateFleet(world.home, (fleet) => { getRow(fleet, task.id).launched_at = 77; });
   await runGate({ home: world.home, id: task.id });
   const verdict = task.gate();
   assert.equal(verdict.state, 'done');
+  assert.equal(verdict.launched_at, 77, 'it says which launch of the lead it is about');
   assert.equal(verdict.round, 1);
   assert.equal(verdict.pass, true);
   assert.deepEqual([verdict.verify.status, verdict.verify.source], ['pass', 'task']);
@@ -122,6 +135,14 @@ test('files a verify run leaves behind do not fail the round after it', async ()
   await runGate({ home: world.home, id: task.id });
   assert.deepEqual(task.gate().reasons, []);
   assert.equal(task.gate().round, 2);
+});
+
+test('a check that something else ended is not a failure of the lead', async () => {
+  const task = await completing({ verify_hint: 'kill -9 $PPID' }); // which is codex, outside the sandbox
+  await task.work('one.txt');
+  await runGate({ home: world.home, id: task.id });
+  assert.equal(task.gate().state, 'error');
+  assert.match(task.gate().message, /SIGKILL/);
 });
 
 test('a gate that cannot run says why instead of vanishing', async () => {

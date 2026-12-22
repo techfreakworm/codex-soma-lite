@@ -71,6 +71,18 @@ test('a paused queue, a frozen account and the stagger each hold admission back'
   assert.deepEqual(s.launched, ['a', 'b']);
 });
 
+test('the stagger counts from the start of a lead, not from the start of its tick', async (t) => {
+  const s = scene(t, ['a', 'b'], { admission_stagger_s: 15 });
+  s.deps.tmux.list = async () => { s.now += 500; return []; }; // a slow tmux
+  await s.tick();
+  s.runner('a', 101);
+  s.deps.tmux.list = async () => [];
+  await s.tick(14_500);
+  assert.deepEqual(s.launched, ['a'], '14.5 s after it');
+  await s.tick(500);
+  assert.deepEqual(s.launched, ['a', 'b']);
+});
+
 test('a leftover stop file does not end a lead that was resumed', async (t) => {
   const s = scene(t, ['a']);
   s.file('a', 'stop', {});
@@ -142,7 +154,8 @@ test('a stop that finds no runner is carried out by the watchdog', async (t) => 
 const VERDICT = { state: 'done', round: 1, tries: 1, pass: true, reasons: [], verify_files: [], verify: { status: 'pass', source: 'task', command: 'npm test', exit_code: 0, secs: 3 }, facts: { head: 'abc', ahead: 2, signed: true, dirty: [], trailers: [], on_branch: true } };
 const completing = (t) => {
   const s = scene(t, ['a']);
-  s.set('a', 'completing', { branch: 'soma/a', thread_id: 'x' });
+  s.set('a', 'completing', { branch: 'soma/a', thread_id: 'x', launched_at: START });
+  s.verdict = (more = {}) => s.file('a', 'gate', { ...VERDICT, launched_at: s.row('a').launched_at, ...more });
   return s;
 };
 
@@ -152,10 +165,10 @@ test('a finished task is checked by a worker, and only then done', async (t) => 
   assert.deepEqual(s.gates, ['a']);
   await s.tick(1000);
   s.alive.set(300, 5000);
-  s.file('a', 'gate', { ...VERDICT, state: 'running', pid: 300, start: 5000 });
+  s.verdict({ state: 'running', pid: 300, start: 5000 });
   await s.tick(10 * MIN);
   assert.deepEqual([s.gates.length, s.row('a').status], [1, 'completing'], 'a long verify is waited for, but does not hold up the tick');
-  s.file('a', 'gate', VERDICT);
+  s.verdict();
   await s.tick();
   assert.equal(s.row('a').status, 'done');
   assert.equal(s.row('a').gate_result.facts.head, 'abc');
@@ -168,7 +181,7 @@ test('a finished task is checked by a worker, and only then done', async (t) => 
 test('the first failure gives one fix round, the second ends the task', async (t) => {
   const s = completing(t);
   await s.tick();
-  s.file('a', 'gate', { ...VERDICT, pass: false, reasons: ['No commit.', 'Tests fail.'] });
+  s.verdict({ pass: false, reasons: ['No commit.', 'Tests fail.'] });
   await s.tick();
   assert.deepEqual([s.row('a').status, s.row('a').gate_rounds, s.row('a').attempts], ['running', 1, 0]);
   assert.deepEqual(s.launched, ['a']);
@@ -179,7 +192,7 @@ test('the first failure gives one fix round, the second ends the task', async (t
   s.set('a', 'completing');
   await s.tick();
   assert.deepEqual(s.gates, ['a', 'a'], 'the verdict of round 1 is not used again');
-  s.file('a', 'gate', { ...VERDICT, round: 2, pass: false, reasons: ['Tests fail.'] });
+  s.verdict({ round: 2, pass: false, reasons: ['Tests fail.'] });
   await s.tick();
   assert.equal(s.row('a').status, 'failed');
   assert.deepEqual(s.events().filter(([type]) => type === 'GATE_FAILED').map(([, , payload]) => payload), [
@@ -192,20 +205,33 @@ test('checks that cannot be run are tried three times', async (t) => {
   await s.tick();
   await s.tick(MIN);
   assert.equal(s.gates.length, 2, 'the first worker never reported');
-  s.file('a', 'gate', { state: 'error', round: 1, tries: 2, message: 'git broke', verify_files: ['x'] });
+  s.verdict({ state: 'error', tries: 2, message: 'git broke', verify_files: ['x'] });
   await s.tick(MIN);
   assert.equal(readJson(s.p.lead('a').gate).tries, 3);
   assert.deepEqual(readJson(s.p.lead('a').gate).verify_files, ['x']);
-  s.file('a', 'gate', { state: 'error', round: 1, tries: 3, message: 'git broke' });
+  s.verdict({ state: 'error', tries: 3, message: 'git broke' });
   await s.tick(MIN);
   assert.equal(s.row('a').status, 'failed');
   assert.match(s.events().find(([type]) => type === 'GATE_FAILED')[2].reasons[0], /git broke/);
 });
 
+test('a lead that starts again is checked again, whatever an earlier check said', async (t) => {
+  const s = completing(t);
+  s.verdict({ verify_files: ['report.xml'] });
+  s.set('a', 'queued', { resume: true }); // it was killed and resumed before the watchdog saw the verdict
+  await s.tick(1000);
+  s.runner('a', 101);
+  s.set('a', 'completing');
+  await s.tick(1000);
+  assert.equal(s.row('a').status, 'completing', 'the verdict was about older commits');
+  assert.deepEqual(s.gates, ['a']);
+  assert.deepEqual(readJson(s.p.lead('a').gate).verify_files, ['report.xml'], 'what our own command left is still not the fault of the lead');
+});
+
 test('a task can be stopped while it is being checked', async (t) => {
   const s = completing(t);
   s.alive.set(300, 5000);
-  s.file('a', 'gate', { ...VERDICT, state: 'running', pid: 300, start: 5000 });
+  s.verdict({ state: 'running', pid: 300, start: 5000 });
   s.file('a', 'stop', {});
   await s.tick();
   assert.equal(s.row('a').status, 'killed');

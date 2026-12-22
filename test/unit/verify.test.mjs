@@ -18,6 +18,7 @@ const args = process.argv.slice(2); const at = args.indexOf('--');
 appendFileSync(${JSON.stringify(path.join(world.dir, 'codex-calls'))}, JSON.stringify({ args: args.slice(0, at), tmp: process.env.TMPDIR, secret: process.env.SECRET ?? null }) + '\\n');
 process.exit(spawnSync(args[at + 1], args.slice(at + 2), { stdio: 'inherit' }).status ?? 1);
 `, { mode: 0o755 });
+const OPEN = { closed: false, denied: [], git: [], readable: [], hosts: null };
 const lastCall = () => JSON.parse(fs.readFileSync(path.join(world.dir, 'codex-calls'), 'utf8').trim().split('\n').at(-1));
 
 test("the task's own command comes first, then the one the lead proposed", () => {
@@ -29,23 +30,23 @@ test("the task's own command comes first, then the one the lead proposed", () =>
 test('verify runs in the sandbox profile without /tmp, and reports how the command ended', async () => {
   process.env.SECRET = 'x';
   const at = { dir: world.dir, tmp: path.join(world.dir, 'lead-tmp'), timeoutMs: 10_000 };
-  const good = await runVerify({ ...at, command: 'echo "it\'s fine"; echo warned >&2' });
+  const good = await runVerify({ limits: OPEN, ...at, command: 'echo "it\'s fine"; echo warned >&2' });
   assert.deepEqual({ ...good, secs: 0 }, { status: 'pass', exit_code: 0, secs: 0, tail: "it's fine\nwarned" });
   const call = lastCall();
   delete process.env.SECRET;
   assert.deepEqual(call.args, ['sandbox', '-P', 'soma', '-c', 'permissions.soma={extends=":workspace",filesystem={":slash_tmp"="read"}}', '-C', world.dir]);
   assert.equal(call.tmp, at.tmp);
   assert.equal(call.secret, null);
-  const bad = await runVerify({ ...at, command: 'seq 1 5000; exit 7' });
+  const bad = await runVerify({ limits: OPEN, ...at, command: 'seq 1 5000; exit 7' });
   assert.equal(bad.status, 'fail');
   assert.equal(bad.exit_code, 7);
   assert.ok(bad.tail.endsWith('4999\n5000') && bad.tail.length <= 1500, 'the end of the output is what matters');
-  assert.deepEqual(await runVerify({ ...at, command: null }), { status: 'none', exit_code: null, secs: 0, tail: '' });
+  assert.deepEqual(await runVerify({ limits: OPEN, ...at, command: null }), { status: 'none', exit_code: null, secs: 0, tail: '' });
 });
 
 test('a verify command that hangs is ended with everything it started', async () => {
   const note = path.join(world.dir, 'verify.pid');
-  const slow = await runVerify({ dir: world.dir, tmp: world.tmp, timeoutMs: 1000, command: `sleep 300 & echo $! > ${note}; wait` });
+  const slow = await runVerify({ limits: OPEN, dir: world.dir, tmp: world.tmp, timeoutMs: 1000, command: `sleep 300 & echo $! > ${note}; wait` });
   assert.equal(slow.status, 'timeout');
   await waitFor(() => !isAlive(Number(fs.readFileSync(note, 'utf8'))), { timeout: 3000, what: 'the hung command to die' });
 });
@@ -73,7 +74,7 @@ test('every check fails on its own, and the reasons say what to do', () => {
 
 test('however long the names and the output are, the reasons fit into one message', async () => {
   const fox = '🦊'.repeat(1000); // four bytes each, and a message may have 16000
-  const verify = await runVerify({ dir: world.dir, command: `printf '${fox}'; echo the end; false`, tmp: path.join(world.dir, 'verify-tmp'), timeoutMs: 10_000 });
+  const verify = await runVerify({ limits: OPEN, dir: world.dir, command: `printf '${fox}'; echo the end; false`, tmp: path.join(world.dir, 'verify-tmp'), timeoutMs: 10_000 });
   assert.match(verify.tail, /the end$/);
   const many = Array.from({ length: 50 }, (_, i) => `${i} ${fox}`);
   const { reasons } = judge({ ahead: 0, dirty: many, trailers: many }, { ...verify, command: fox });

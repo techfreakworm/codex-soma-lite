@@ -234,7 +234,7 @@ async function doctor(args) {
 
 /** Codex doesn't say when it ignores a rule, so the lock is tried. */
 async function checkKeys(home, config) {
-  const limits = limitsOf(home, config);
+  const limits = await limitsOf(home, config, undefined, { env });
   if (limits.denied.length === 0) return ['warn', 'keys', 'deny_read is false, so leads can read everything that you can, keys and logins included'];
   try {
     const open = await stillReadable(limits, { dir: home, tmp: join(home, 'state', 'tmp'), env });

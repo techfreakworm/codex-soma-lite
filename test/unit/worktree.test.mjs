@@ -14,7 +14,7 @@ const args = process.argv.slice(2); const at = args.indexOf('--');
 require('node:fs').appendFileSync(${JSON.stringify(sandboxLog)}, args.slice(at + 1).join(' ') + '\\n');
 process.exit(require('node:child_process').spawnSync(args[at + 1], args.slice(at + 2), { stdio: 'inherit' }).status ?? 1);
 `, { mode: 0o755 });
-const SANDBOX = { tmp: path.join(world.dir, 'sandbox-tmp'), env: world.env };
+const SANDBOX = { tmp: path.join(world.dir, 'sandbox-tmp'), env: world.env, limits: { closed: false, denied: [], git: [], readable: [], hosts: null } };
 
 let made = 0;
 /** A repository and a prepared worktree for task `id`. */

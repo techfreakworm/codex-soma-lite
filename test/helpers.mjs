@@ -204,7 +204,6 @@ export function createWorld({ t, label = 'world' } = {}) {
   });
   world.cleanup = () => {
     if (!worlds.delete(world)) return;
-    killTmux(world.socket);
     for (let round = 0; round < 5; round += 1) {
       const left = processesOf(world.dir);
       if (left.length === 0) break;
@@ -213,6 +212,7 @@ export function createWorld({ t, label = 'world' } = {}) {
       }
       spawnSync('sleep', ['0.05']);
     }
+    killTmux(world.socket); // last, because a watchdog that is still alive would start a new server
     if (process.env.CODEX_SOMA_TEST_KEEP) console.error(`kept test world ${world.dir}`);
     else fs.rmSync(world.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   };

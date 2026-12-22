@@ -8,7 +8,7 @@ import path from 'node:path';
 import { BUS, isAlive, needsTmux, waitFor } from '../helpers.mjs';
 import { appendEvent } from '../../lib/events.mjs';
 import { openBus } from '../integration/support.mjs';
-import { PROVIDER_ERRORS, callInScript, callTool, run, say, startProvider, toolGroups, toolOutputs } from '../fixtures/fake-provider.mjs';
+import { PROVIDER_ERRORS, callInScript, callTool, run, runEscalated, say, startProvider, toolGroups, toolOutputs } from '../fixtures/fake-provider.mjs';
 import { CODEX, STUB_BUS, askAppServer, needsCodex, opens, outside, overrides, realFleet, rollout, start, threadOf, works } from './support.mjs';
 
 const provider = await startProvider();
@@ -284,7 +284,9 @@ test('K19: a closed lead gets its work done, and reads nothing else', needs, asy
 
 test('K3, K4: rules, servers, hooks and notify of the operator and of the repo have no effect on a lead', needs, async (t) => {
   const project = { '.codex/config.toml': '', '.codex/rules/x.rules': 'prefix_rule(pattern=["git", "status"], decision="forbidden")\n' };
-  const fleet = realFleet(t, provider, { repo: { files: { 'README.md': 'x\n', ...project } }, replies: () => null });
+  // Without the deny list, because codex lets no command out of a profile that denies reading, whatever a rule says. Then
+  // only our switch keeps the rules of the operator away from a lead.
+  const fleet = realFleet(t, provider, { config: { deny_read: false }, repo: { files: { 'README.md': 'x\n', ...project } }, replies: () => null });
   const { world, repo } = fleet;
   const canary = (name) => path.join(world.dir, `canary-${name}`);
   const server = (name) => `[mcp_servers.${name}]\ncommand = "${process.execPath}"\nargs = ["${STUB_BUS}"]\nenv = { STUB_LOG = "${canary(name)}" }\n`;
@@ -296,7 +298,7 @@ test('K3, K4: rules, servers, hooks and notify of the operator and of the repo h
     fs.mkdirSync(path.dirname(path.join(world.codexHome, name)), { recursive: true });
     fs.writeFileSync(path.join(world.codexHome, name), text);
   };
-  home('rules/default.rules', `prefix_rule(pattern=["/bin/sh", "${escape}"], decision="allow")\n`);
+  home('rules/default.rules', `prefix_rule(pattern=["/bin/sh", "${escape}"], decision="allow")\nprefix_rule(pattern=["git", "rev-parse"], decision="forbidden")\n`);
   home('hooks.json', JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `/usr/bin/touch ${canary('hook')}`, timeout: 5 }] }] } }));
   const settings = `notify = ["${world.bin}/note"]\n${server('user_canary')}`;
   home('config.toml', settings);
@@ -308,21 +310,39 @@ test('K3, K4: rules, servers, hooks and notify of the operator and of the repo h
   const fired = () => ['rule', 'notify', 'hook', 'user_canary', 'project_canary'].filter((name) => fs.existsSync(canary(name)));
   const forget = () => fired().forEach((name) => fs.rmSync(canary(name)));
 
+  // Rules look at a whole command line, so each of these stands alone.
+  const tries = [run(`/bin/sh ${escape}`), run('git status --porcelain'), run('git rev-parse HEAD')];
+
   // First without our switches, in a trusted project: every canary fires, so every trap below is armed.
-  provider.script('armed', [run(`/bin/sh ${escape}`), say('ok')]);
+  provider.script('armed', [...tries, say('ok')]);
   const armed = await start(CODEX, ['exec', '--json', ...provider.flags('armed'), '-m', 'gpt-6-luna', '-c', 'approval_policy="never"', '-c', 'sandbox_mode="workspace-write"',
     '-c', `projects={"${repo.dir}"={trust_level="trusted"}}`, '--', 'go'], { cwd: repo.dir, env: world.env }).ended;
   assert.equal(armed.code, 0, armed.stderr);
   await waitFor(() => fired().length === 5, { what: () => `all canaries, not only ${fired()}` });
+  for (const [i, whose] of [[1, 'the repo'], [2, 'the operator']]) assert.match(toolOutputs(provider.requests('armed').at(-1))[i], /policy forbids/, `the rule of ${whose}`);
   forget();
 
-  provider.script(fleet.name, [run(`/bin/sh ${escape}; echo tried; git status --porcelain`), ...begin, commit('a'), done, say('finished')]);
+  provider.script(fleet.name, [...tries, ...begin, commit('a'), done, say('finished')]);
   await fleet.enqueue('a');
   await fleet.up();
   await fleet.until('a', 'done', LONG);
-  assert.match(fleet.outputs()[0], /not permitted[\s\S]*tried/, 'the allowed script ran, but inside the sandbox');
+  assert.match(fleet.outputs()[0], /not permitted/, 'what a rule of the operator lets out ran inside the sandbox');
+  for (const [i, whose] of [[1, 'the repo'], [2, 'the operator']]) assert.match(fleet.outputs()[i], /exit=0/, `and what a rule of ${whose} forbids is no different from anything else`);
   assert.deepEqual(fired(), []);
   assert.equal(fs.readFileSync(path.join(world.codexHome, 'config.toml'), 'utf8'), trusted);
+});
+
+test('a lead that asks to run something outside the sandbox is refused, and nothing runs', needs, async (t) => {
+  let script;
+  const fleet = realFleet(t, provider, { replies: (_, index) => script[index] });
+  const escaped = path.join(fleet.world.dir, 'escaped');
+  script = [...begin, runEscalated(`touch ${escaped}`), commit('a'), done, say('finished')];
+  await fleet.enqueue('a');
+  await fleet.up();
+  await fleet.until('a', 'done', LONG);
+  // With any other policy codex would look for somebody to ask. Here it says that there is nothing to ask for.
+  assert.match(fleet.outputs()[begin.length], /refused: .*approval policy is \S*never/i);
+  assert.ok(!fs.existsSync(escaped));
 });
 
 test('a codex that does not know our rules any more starts no lead', needs, async (t) => {

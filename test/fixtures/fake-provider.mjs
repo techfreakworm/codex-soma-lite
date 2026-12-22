@@ -39,6 +39,12 @@ export const run = (command, { yieldMs = 20_000 } = {}) => ({
     + 'text(r.output); text("exit=" + r.exit_code);',
 });
 
+/** The model asks to run a shell command outside the sandbox. A refusal reaches it as an exception. */
+export const runEscalated = (command) => ({
+  js: `try { const r = await tools.exec_command({cmd: ${JSON.stringify(command)}, sandbox_permissions: "require_escalated", justification: "I need it"}); `
+    + 'text(r.output); text("exit=" + r.exit_code); } catch (e) { text("refused: " + (e?.message ?? e)); }',
+});
+
 /** The model calls one bus tool directly, as leads and the headless orchestrator can. */
 export const callTool = (tool, args = {}) => ({ tool, args });
 

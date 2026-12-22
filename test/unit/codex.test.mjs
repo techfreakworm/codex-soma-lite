@@ -236,8 +236,8 @@ test('orphans are found by the folder they work in, and only the lead\'s own', n
   const elsewhere = path.join(w.dir, 'tree-2');
   for (const dir of [path.join(tree, 'sub'), elsewhere]) fs.mkdirSync(dir, { recursive: true });
   /** Start `sleep` in `cwd` from a process that is gone a moment later, as codex is after a crash. */
-  const orphan = async (cwd) => {
-    const code = `const c = require('node:child_process').spawn('sleep', ['60'], { cwd: ${JSON.stringify(cwd)}, detached: true, stdio: 'ignore' }); console.log(c.pid); c.unref();`;
+  const orphan = async (cwd, program = 'sleep', args = ['60']) => {
+    const code = `const c = require('node:child_process').spawn(${JSON.stringify(program)}, ${JSON.stringify(args)}, { cwd: ${JSON.stringify(cwd)}, detached: true, stdio: 'ignore' }); console.log(c.pid); c.unref();`;
     const pid = Number((await run(process.execPath, ['-e', code], { env: w.env })).stdout);
     t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* it is gone */ } });
     return pid;
@@ -249,17 +249,24 @@ test('orphans are found by the folder they work in, and only the lead\'s own', n
   await orphan(elsewhere);
   const child = spawn('sleep', ['60'], { cwd: tree });
   t.after(() => child.kill('SIGKILL'));
+  // Somebody opened the worktree in an editor. It has no parent, and its own name says nothing about where it is from.
+  const app = path.join(w.dir, 'Some Editor.app/Contents/MacOS');
+  fs.mkdirSync(app, { recursive: true });
+  fs.copyFileSync(process.execPath, path.join(app, 'editor'), fs.constants.COPYFILE_FICLONE);
+  const editor = await orphan(tree, path.join(app, 'editor'), ['-e', 'setTimeout(() => {}, 60000)']);
   // Somebody ran `codex-soma up` while standing in the worktree. This server has no parent either.
   await run('tmux', ['-L', w.socket, 'new-session', '-d', '-s', 'x', 'sleep 60'], { cwd: tree, env: w.env });
 
   const found = async (range) => (await orphansIn(tree, range)).map(({ pid }) => pid).sort();
-  assert.deepEqual(await found({ since, until: Date.now() }), [top, sub].sort(), 'not a child of somebody, not one in another folder, not tmux');
+  assert.deepEqual(await found({ since, until: Date.now() }), [top, sub].sort(), 'not a child of somebody, not one in another folder, not an app, not tmux');
   assert.deepEqual(await found({ since: 0, until: since - 2000 }), [early], 'and only what was started in that time');
   assert.deepEqual(await found({ since: 0, until: 1 }), []);
 
-  await endLeftovers({ dir: tree, since, until: Date.now(), known: [] });
+  const ended = await endLeftovers({ dir: tree, since, until: Date.now(), known: [] });
   await waitFor(() => !isAlive(top) && !isAlive(sub), { what: 'both to end' });
-  assert.ok(isAlive(early) && isAlive(child.pid));
+  assert.ok(isAlive(early) && isAlive(child.pid) && isAlive(editor));
+  const root = fs.realpathSync(tree);
+  assert.deepEqual(ended.sort((a, b) => a.pid - b.pid), [{ pid: top, program: '/bin/sleep', cwd: root }, { pid: sub, program: '/bin/sleep', cwd: path.join(root, 'sub') }].sort((a, b) => a.pid - b.pid), 'whoever wonders can look it up');
   assert.equal((await run('tmux', ['-L', w.socket, 'has-session', '-t', 'x'], { env: w.env })).code, 0);
 });
 

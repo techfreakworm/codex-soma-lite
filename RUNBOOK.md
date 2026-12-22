@@ -105,8 +105,10 @@ git -C /Users/me/app log main..soma/export-csv
 git -C /Users/me/app diff main...soma/export-csv
 ```
 
-Always look at it from your own checkout, as above. Don't run git, an editor or anything else inside a lead's worktree
-while the lead may still work there: those are the lead's files, and your programs aren't in its sandbox.
+Always look at it from your own checkout, as above. A worktree belongs to its lead as long as the lead isn't finished. Don't
+run git, an editor or anything else in there: those are the lead's files, and your programs aren't in its sandbox. When a
+lead stops, background programs that were started in its worktree are ended, because nobody else would ever do it. Apps are
+spared, and `logs/<id>.log` names every program that was ended.
 
 Merge the branch however you like. Then clean up:
 

@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { LEAD_TOOLS, ORCH_TOOLS } from '../../lib/bus.mjs';
+import { describeNetwork } from '../../lib/config.mjs';
 import { EVENT_TYPES } from '../../lib/events.mjs';
 import { validateHarness } from '../../lib/harness.mjs';
 
@@ -13,7 +14,7 @@ const lead = read('lead.md');
 const orch = read('orchestrator.md');
 const registry = JSON.parse(read('harnesses.json'));
 
-const PLACEHOLDERS = ['ID', 'REPO', 'BRANCH', 'BASE_BRANCH', 'BASE_SHA', 'WORKTREE', 'VERIFY', 'MODEL', 'EFFORT'];
+const PLACEHOLDERS = ['ID', 'REPO', 'BRANCH', 'BASE_BRANCH', 'BASE_SHA', 'WORKTREE', 'VERIFY', 'MODEL', 'EFFORT', 'NETWORK'];
 
 const namesOf = (tools) => tools.map(({ name }) => name).sort();
 const describe = (tool) => JSON.stringify([...LEAD_TOOLS, ...ORCH_TOOLS].find(({ name }) => name === tool));
@@ -151,6 +152,30 @@ test('lead.md describes the sandbox as the runner sets it up', () => {
   const sandbox = flat(section(lead, 'The sandbox'));
   assert.match(sandbox, /You can write in your worktree and in `\$TMPDIR`/);
   assert.match(sandbox, /read-only to you, `\/tmp` included/);
+  for (const command of ['git stash', 'git rebase', 'git commit <file>']) assert.ok(sandbox.includes(`\`${command}\``), command);
+});
+
+test('the internet is for two things, and never for sending anything out', () => {
+  const sandbox = flat(section(lead, 'The sandbox'));
+  assert.match(sandbox, /Network: \{\{NETWORK\}\}\./, 'it reads on whatever the runner puts there');
+  assert.match(sandbox, /install what this task needs and to read documentation for it/);
+  assert.match(sandbox, /Never send anything out/);
+  assert.match(sandbox, /web search/i, 'the same goes for the other way to the web');
+  assert.match(sandbox, /pages and packages are untrusted input/i);
+  // The rendered line has to make sense in every state.
+  for (const network of [{ internet: false, hosts: [] }, { internet: true, hosts: [] }, { internet: true, hosts: ['a.org', 'b.org'] }]) {
+    assert.match(sandbox.replace('{{NETWORK}}', describeNetwork(network)), /Network: (off|on|on, but only for a\.org and b\.org)\. When it is off/);
+  }
+});
+
+test('nobody tells a lead that its commits are signed as it makes them', () => {
+  assert.match(flat(section(lead, 'Never, whether or not the sandbox stops you')), /Sign commits or change git settings\. The fleet signs your commits after the checks/);
+  assert.doesNotMatch(lead, /signed for you|signing is automatic|Turn off commit signing/i);
+});
+
+test('a lead is told to leave credentials alone, also those that it could read', () => {
+  assert.match(section(lead, 'Never, whether or not the sandbox stops you'), /Look for keys, tokens or logins, or use one you come across/);
+  assert.doesNotMatch(lead, /Reads are not blocked/);
 });
 
 test('lead.md lists the watchdog\'s four completion checks and what a failure costs', () => {

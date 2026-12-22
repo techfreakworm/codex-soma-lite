@@ -230,6 +230,12 @@ test('doctor finds what would strand a lead', async (t) => {
   fs.mkdirSync(path.join(s.w.codexHome, 'rules'));
   fs.writeFileSync(path.join(s.w.codexHome, 'rules/default.rules'), 'prefix_rule(pattern=["x"], decision="allow")\n');
   assert.match((await s.cli('doctor')).out, /note +AGENTS\.md[\s\S]*note +rules/);
+  const { PATH } = s.w.env;
+  const tools = path.join(s.w.userHome, '.config/some-tool/bin');
+  fs.mkdirSync(tools, { recursive: true });
+  s.w.env.PATH = `${tools}:${PATH}`;
+  assert.match((await s.cli('doctor')).out, /note +PATH +leads can't use the programs in .*\.config\/some-tool\/bin/);
+  s.w.env.PATH = PATH;
   writeJsonAtomic(s.p.config, { deny_read: false, repos: { app: { path: s.repo.dir } } });
   assert.match((await s.cli('doctor')).out, /warn +keys .*everything that you can/);
   const calls = () => fs.readFileSync(path.join(s.w.dir, 'codex-calls'), 'utf8').split('\n').filter((line) => line.startsWith('["sandbox"'));

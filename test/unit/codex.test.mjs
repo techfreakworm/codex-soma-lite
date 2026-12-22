@@ -55,6 +55,13 @@ test('a lead starts with the launch line of the plan', () => {
   ]);
 });
 
+test('what the limits say about the shell reaches the shell, for a lead and for the orchestrator', () => {
+  const shell = { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/r/state/gitconfig' };
+  assert.match(setting(lead({ shell }), 'shell_environment_policy.set'), /^\{TMPPREFIX=.*,PATH="\/usr\/bin:\/bin",GIT_CONFIG_GLOBAL="\/r\/state\/gitconfig"\}$/);
+  const orch = (extra) => setting(orchArgv({ prompt: 'p', model: 'm', effort: 'e', profile: { extends: ':read-only' }, instructions: 'i', bus, ...extra }), 'shell_environment_policy.set');
+  assert.deepEqual([orch({ shell }), orch({ shell: {} }), orch({})], ['{PATH="/usr/bin:/bin",GIT_CONFIG_GLOBAL="/r/state/gitconfig"}', undefined, undefined]);
+});
+
 test('no command line can open the network without the proxy, a list of hosts and the limited mode', () => {
   const network = { enabled: true, mode: 'limited', domains: { 'a.org': 'allow' } };
   const online = lead({ profile: { ...PROFILE, network } });

@@ -21,6 +21,17 @@ test('it wakes for urgent events only, and never for its own trouble', () => {
   assert.equal(shouldWake([event('BUDGET', null, { pct: 100 }), event('LEAD_FAILED', null)], DEFAULTS), false, 'or it would wake itself for ever');
 });
 
+test('an orchestrator does not start a turn when its codex would let it read the keys', async (t) => {
+  const s = scene(t, [[{ inbox: true }]]);
+  fs.writeFileSync(path.join(s.w.dir, 'leaky'), '');
+  s.tell('go');
+  assert.equal(await s.start(), 'failed');
+  assert.equal(s.calls(), 0);
+  const { type, lead, payload } = readStream(s.w.home, 'fleet').at(-1);
+  assert.deepEqual([type, lead, payload.class], ['LEAD_FAILED', null, 'config']);
+  assert.match(payload.message, /~\/\.ssh/);
+});
+
 test('the prompt names what happened and quotes the operator', () => {
   const text = orchPrompt([event('TELL', null, { text: 'Use blue.\nAlways.' }), event('NEEDS_INPUT', 'task-1'), event('HARNESS', 'task-2')]);
   assert.match(text, /The operator says:\n\n> Use blue\.\n> Always\./);
@@ -38,7 +49,9 @@ function scene(t, script, settings = {}) {
   const lib = new URL('../../lib/events.mjs', import.meta.url).href;
   fs.writeFileSync(path.join(w.bin, 'codex.mjs'), `
 import fs from 'node:fs'; import { unread, commitCursors } from ${JSON.stringify(lib)};
-const argv = process.argv.slice(2); const n = fs.readdirSync(${JSON.stringify(w.dir)}).filter((f) => f.startsWith('argv')).length;
+const argv = process.argv.slice(2);
+if (argv[0] === 'sandbox') { console.log(fs.existsSync(${JSON.stringify(path.join(w.dir, 'leaky'))}) ? '~/.ssh\\ntried' : 'tried'); process.exit(0); } // the check before each turn
+const n = fs.readdirSync(${JSON.stringify(w.dir)}).filter((f) => f.startsWith('argv')).length;
 fs.writeFileSync(${JSON.stringify(w.dir)} + '/argv' + n + '.json', JSON.stringify({ argv, cwd: process.cwd() }));
 const script = ${JSON.stringify(script)}; const steps = script[Math.min(n, script.length - 1)]; const emit = (e) => console.log(JSON.stringify(e));
 process.on('SIGINT', () => process.exit(1));

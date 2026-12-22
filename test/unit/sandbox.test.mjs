@@ -3,16 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRepo, world } from '../helpers.mjs';
+import { run } from '../../lib/codex.mjs';
 import { DEFAULTS } from '../../lib/config.mjs';
-import { limitsOf, profileOf, runSandboxed, stillReadable, toolFolders } from '../../lib/sandbox.mjs';
+import { limitsOf, mustHold, profileOf, runSandboxed, stillReadable, toolFolders } from '../../lib/sandbox.mjs';
 
 const calls = path.join(world.dir, 'calls');
-/** A stand-in for `codex sandbox`: it closes the paths that `heeds` accepts, by taking away their rights for a moment. */
+/** A stand-in for `codex sandbox`: it closes the paths that `heeds` accepts, by taking away their rights for a moment. Only in this world. */
 function codexThat(heeds) {
   fs.rmSync(calls, { force: true });
   fs.writeFileSync(path.join(world.bin, 'codex'), `#!${process.execPath}
 const fs = require('node:fs'); const args = process.argv.slice(2); const at = args.indexOf('--'); fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args.slice(0, at)) + '\\n');
-const denied = [...args.join(' ').matchAll(/"([^"]+)"="deny"/g)].map((m) => m[1].replace('~', process.env.HOME)).filter((p) => !p.includes('*') && fs.existsSync(p)).filter(${heeds});
+const denied = [...args.join(' ').matchAll(/"([^"]+)"="deny"/g)].map((m) => m[1].replace('~', process.env.HOME)).filter((p) => p.startsWith(${JSON.stringify(`${world.dir}/`)}) && !p.includes('*') && fs.existsSync(p)).filter(${heeds});
 const modes = denied.map((p) => [p, fs.statSync(p).mode]); for (const [p] of modes) fs.chmodSync(p, 0);
 const { status, signal } = require('node:child_process').spawnSync(args[at + 1], args.slice(at + 2), { stdio: 'inherit' }); for (const [p, mode] of modes) fs.chmodSync(p, mode);
 if (signal) process.kill(process.pid, signal); process.exit(status);
@@ -43,7 +44,8 @@ test('a closed lead reads nothing but its own files and what it is given', () =>
   const profile = profileOf(CLOSED, FILES);
   assert.equal(profile.extends, undefined, 'everything that codex has ready lets it read the whole disk');
   assert.deepEqual(profile.filesystem, {
-    ':minimal': 'read', ':project_roots': { '.': 'write' }, ':tmpdir': 'write', '/opt/tools': 'read', '/repo/.git': 'read',
+    ':minimal': 'read', ':slash_tmp': 'deny', '/private/var/tmp': 'deny', // the first brings along the temp folders that everybody shares
+    ':project_roots': { '.': 'write' }, ':tmpdir': 'write', '/opt/tools': 'read', '/repo/.git': 'read',
     '~/.ssh': 'deny', '~/.config': 'deny', '~/.config/git': 'read', '~/.gitconfig': 'read',
     '/repo/.git/worktrees/a/index': 'write', '/repo/.git/worktrees/a/commondir': 'read',
   });
@@ -77,7 +79,7 @@ test('the limits come from the settings, plus one file that is always there to t
 
 test('internet closes the home, whatever the settings say about it', async () => {
   const online = { path: '/a', internet: true, hosts: ['a.org'] };
-  for (const repo of [online, { ...online, home: 'keys' }, { path: '/a', home: 'closed' }]) assert.equal((await limitsOf(world.home, config(), repo, where)).closed, true, JSON.stringify(repo));
+  for (const repo of [online, { ...online, home: 'open' }, { path: '/a', web_search: true }, { path: '/a', home: 'closed' }]) assert.equal((await limitsOf(world.home, config(), repo, where)).closed, true, JSON.stringify(repo));
   assert.deepEqual((await limitsOf(world.home, config(), online, where)).hosts, ['a.org']);
   assert.equal((await limitsOf(world.home, config(), { path: '/a', home: 'closed', hosts: ['a.org'] }, where)).hosts, null, 'hosts without the switch are nothing');
 });
@@ -89,12 +91,94 @@ test('what a repository may read on top never opens what is denied', async () =>
   assert.ok(!readable.some((path_) => path_.startsWith('~/.ssh') || path_.startsWith('~/work/keys')), readable.join(' '));
 });
 
+// A folder behind a link, the way many people keep their settings. Ordinary names: codex-soma treats every entry alike.
+const linked = path.join(world.dir, 'linked');
+const [LINKS, REAL] = [path.join(linked, 'home'), path.join(linked, 'elsewhere')];
+for (const dir of ['home/work', 'home/.box-old', 'elsewhere/letters', 'elsewhere/box', 'elsewhere/tools/bin']) fs.mkdirSync(path.join(linked, dir), { recursive: true });
+fs.symlinkSync('../elsewhere/letters', path.join(LINKS, 'letters'));
+fs.symlinkSync('../elsewhere/box', path.join(LINKS, '.box-new'));
+fs.writeFileSync(path.join(REAL, 'letters/one'), '');
+fs.writeFileSync(path.join(REAL, 'box/two'), '');
+const inLinks = { env: { ...world.env, HOME: LINKS } };
+
+test('what is closed is closed by its name and at the place it leads to', async () => {
+  const { denied } = await limitsOf(world.home, { deny_read: ['~/letters', '~/work', '~/.box-*', '~/not-there', '~/**/*.pem'] }, {}, inLinks);
+  assert.deepEqual(denied.slice(0, 5), ['~/letters', '~/work', '~/.box-*', '~/not-there', '~/**/*.pem']);
+  assert.deepEqual(denied.slice(5, -1).sort(), [`${REAL}/box`, `${REAL}/letters`, `${LINKS}/.box-new`, `${LINKS}/.box-old`], 'a star in the last part of a name is looked up');
+  assert.deepEqual((await limitsOf(world.home, { deny_read: [] }, {}, inLinks)).denied, []);
+});
+
+test('the check before a start tries both places, so a new link is noticed', async () => {
+  const limits = await limitsOf(world.home, { deny_read: ['~/letters', '~/.box-*'] }, {}, inLinks);
+  codexThat('() => false'); // so everything that is tried is named
+  assert.deepEqual((await stillReadable(limits, { ...where, ...inLinks })).slice(0, -1).sort(), [`${REAL}/box`, `${REAL}/letters`, `${LINKS}/.box-new`, `${LINKS}/.box-old`, '~/letters'].sort());
+  codexThat('() => true');
+  assert.deepEqual(await stillReadable(limits, { ...where, ...inLinks }), []);
+});
+
+test('nothing on the PATH and nothing in `read` opens again what is denied, by whatever name', async () => {
+  const repo = { path: '/a', home: 'closed', read: ['~/letters/one', `${REAL}/box/two`, '~/work'] };
+  fs.symlinkSync('../../elsewhere/box', path.join(LINKS, 'work/way-in'));
+  const env = { ...inLinks.env, PATH: [`${LINKS}/.box-new`, `${LINKS}/work/way-in`, `${REAL}/letters`, '/usr/bin'].join(':') };
+  const { readable } = await limitsOf(world.home, { deny_read: ['~/letters', '~/.box-*'] }, repo, { env });
+  assert.ok(readable.includes('~/work') && readable.includes('/usr'));
+  assert.deepEqual(readable.filter((each) => /letters|box|way-in/.test(each)), []);
+});
+
+test('a repository or a state folder in a closed place is an error, and no lead that can\'t do anything', async () => {
+  await assert.rejects(limitsOf(world.home, { deny_read: ['~/letters'] }, {}, { ...inLinks, common: `${REAL}/letters/app/.git` }), { code: 'E_PROFILE', message: /~\/letters.*letters\/app\/\.git/s });
+  await assert.rejects(limitsOf(`${REAL}/letters/fleet`, { deny_read: ['~/letters'] }, {}, inLinks), { code: 'E_PROFILE', message: /letters\/fleet/ });
+});
+
+test('the PATH of a lead has no folder that it can\'t open: programs of node stop looking there', async () => {
+  const pathOf = async (dirs, repo) => (await limitsOf(world.home, { deny_read: ['~/letters', '~/.box-*'] }, { path: '/a', ...repo }, { env: { ...inLinks.env, PATH: dirs.join(':') } })).shell.PATH;
+  const good = [`${REAL}/tools/bin`, '/usr/bin', '/bin'];
+  assert.equal(await pathOf(good, {}), undefined, 'as it is');
+  assert.equal(await pathOf([`${LINKS}/.box-new`, good[0], `${REAL}/letters`, ...good.slice(1)], {}), good.join(':'));
+  assert.equal(await pathOf(['/System/Cryptexes/App/usr/bin', '/not/there', ...good], {}), undefined, 'which an open home can look into');
+  assert.equal(await pathOf(['/System/Cryptexes/App/usr/bin', '/not/there', ...good, 'node_modules/.bin'], { home: 'closed' }), [...good, 'node_modules/.bin'].join(':'));
+});
+
+test('commands of ours get what the lead\'s shell gets, and codex is found all the same', async () => {
+  codexThat('() => true');
+  const said = (limits) => runSandboxed(['/bin/sh', '-c', 'echo "$PATH|$GIT_CONFIG_GLOBAL"'], { ...where, limits: { ...KEYS, ...limits }, timeoutMs: 10_000 });
+  assert.equal((await said({ shell: { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/some/file' } })).stdout, '/usr/bin:/bin|/some/file\n');
+  assert.equal((await said({ shell: {} })).stdout, `${world.env.PATH}|\n`);
+});
+
 test('every file that git takes its settings from stays readable, or git ends at once', async () => {
   put('.gitconfig', '[user]\n\tname = X\n[include]\n\tpath = ~/work.gitconfig\n');
   put('work.gitconfig', '[alias]\n\tst = status\n');
   const repo = createRepo(world, { name: 'with-include' });
-  const { git } = await limitsOf(world.home, config(), { path: repo.dir }, { ...where, common: path.join(repo.dir, '.git') });
+  const { git, shell } = await limitsOf(world.home, config(), { path: repo.dir }, { ...where, common: path.join(repo.dir, '.git') });
   assert.ok(git.includes(inHome('work.gitconfig')), git.join(' '));
+  assert.equal(shell.GIT_CONFIG_GLOBAL, undefined, 'git finds them by itself');
+  put('.gitconfig', '[core]\n\texcludesFile = ~/ignored\n\thooksPath = ~/hooks\n[commit]\n\ttemplate = /srv/template\n');
+  const named = (await limitsOf(world.home, config(), {}, where)).git;
+  for (const file of [inHome('ignored'), inHome('hooks'), '/srv/template']) assert.ok(named.includes(file), `${file} in ${named}`);
+  put('.gitconfig', '[core]\n\texcludesFile = ~/work/keys/list\n\tattributesFile = ~/.config/git/own\n');
+  const denied = (await limitsOf(world.home, { deny_read: ['~/work/keys', '~/.config'] }, {}, where)).git;
+  assert.deepEqual([denied.includes(inHome('work/keys/list')), denied.includes(inHome('.config/git/own'))], [false, true], 'what is denied stays closed, except for the folder of git itself');
+});
+
+test('when git\'s settings are behind a link, a lead gets a copy of them', async () => {
+  const home = path.join(world.dir, 'dotfiles-home');
+  const at = (name) => path.join(home, name);
+  for (const dir of ['.config', 'dotfiles/git']) fs.mkdirSync(at(dir), { recursive: true });
+  fs.symlinkSync('../dotfiles/git', at('.config/git'));
+  fs.writeFileSync(at('dotfiles/git/ignore'), '*.log\n');
+  fs.writeFileSync(at('dotfiles/more'), '[alias]\n\tst = "status \\"-sb\\" ; # \\\\ x"\n[user]\n\tname = Zoë\n');
+  fs.symlinkSync('dotfiles/more', at('.more'));
+  fs.writeFileSync(at('dotfiles/git/config'), '[user]\n\tname = X\n\temail = x@example.invalid\n[include]\n\tpath = ~/.more\n[url "git@example.invalid:"]\n\tinsteadOf = "ex \\"1\\":"\n[core]\n\tpager\n[x "a.b \\"c\\""]\n\ty = 1\n\ty = 2\n');
+  const env = { ...world.env, HOME: home };
+  const { git, shell } = await limitsOf(world.home, config(), { path: '/a', home: 'closed' }, { env });
+  assert.ok(git.includes(shell.GIT_CONFIG_GLOBAL) && git.includes(at('dotfiles/git/ignore')), git.join(' '));
+  assert.ok(!shell.GIT_CONFIG_GLOBAL.startsWith(home) && (fs.statSync(shell.GIT_CONFIG_GLOBAL).mode & 0o077) === 0, 'and nobody else');
+  const list = async (more) => (await run('git', ['config', '--global', '--includes', '--list', '-z'], { cwd: '/', env: { ...env, ...more } })).stdout.split('\0').filter((line) => line && !line.startsWith('include.'));
+  const copied = await list(shell);
+  assert.deepEqual(copied.filter((line) => !/^core\.(excludes|attributes)file/.test(line)), await list({}));
+  assert.ok(copied.includes(`core.excludesfile\n${at('dotfiles/git/ignore')}`), 'by the place where it is');
+  assert.ok(copied.includes('core.attributesfile\n/dev/null'), 'or git would look for it behind the link, and complain each time');
 });
 
 test('tools are found on the PATH, and their folders are opened only when they are toolchains', () => {
@@ -127,11 +211,28 @@ test('the check opens what is denied, and names what a lead could read all the s
   assert.ok(!fs.existsSync(calls), 'nothing to check');
 });
 
+test('nothing starts when one of them opens', async () => {
+  codexThat('(p) => !p.endsWith(".ssh")');
+  await assert.rejects(mustHold({ ...KEYS, git: [], denied: ['~/.ssh', '~/.netrc'] }, { ...where, readOnly: true }), { code: 'E_SANDBOX', message: /~\/\.ssh, although deny_read/ });
+  assert.match(fs.readFileSync(calls, 'utf8'), /extends=\\":read-only\\"/, 'tried as the one that starts would have it');
+  codexThat('() => true');
+  await mustHold({ ...KEYS, git: [], denied: ['~/.ssh', '~/.netrc'] }, where);
+});
+
 test('for a closed lead the check also opens a file that nothing mentions', async () => {
   codexThat('() => true');
   const neighbour = path.join(world.home, 'neighbour');
   fs.writeFileSync(neighbour, '');
-  assert.deepEqual(await tried(['~/.ssh'], { closed: true, unmentioned: neighbour }), [neighbour], 'this stand-in closes only what is denied by name');
+  assert.deepEqual(await tried(['~/.ssh'], { closed: true, unnamed: [neighbour, '/not/there'] }), [neighbour], 'this stand-in closes only what is denied by name');
+  const { unnamed } = await limitsOf(world.home, config(), { path: '/a', home: 'closed' }, where);
+  assert.deepEqual(unnamed, [path.join(world.home, 'state/fleet.json'), '/private/tmp', '/private/var/tmp']);
+});
+
+test('a lead whose git can\'t open its settings does not start', async () => {
+  codexThat('() => true');
+  const broken = { ...where, env: { ...world.env, HOME: path.join(world.dir, 'broken-home') } };
+  fs.mkdirSync(path.join(broken.env.HOME, '.gitconfig'), { recursive: true }); // a folder in its place, which git can't read either
+  await assert.rejects(stillReadable({ ...KEYS, git: [], denied: ['~/.ssh'] }, broken), { code: 'E_SANDBOX', message: /git .*settings.*fatal:/s });
 });
 
 test('the check runs with the very limits of the lead, files in the repository included', async () => {
